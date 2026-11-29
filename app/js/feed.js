@@ -281,6 +281,7 @@ var Feed = (function () {
             url: url, flv: flv.FULL_HD1 || flv.HD1 || flv.SD2 || flv.SD1 || "",     // 每个地址带自己的 sign，不能从 HLS 地址改出来（403）
             streams: liveStreams(su),     // 每一档的编码和尺寸：电视解不了 flv 那一档时 Player 从这里挑（只在内存里，直播不缓存）
             w: land ? 1920 : 1080, h: land ? 1080 : 1920, dur: 0, time: r.create_time || 0,
+            got: Date.now(),              // 什么时候拿到的：拉流地址带过期时间，放得太晚的整批换掉（app.js 的 liveStale）
             users: users, likes: 0, comments: 0, collects: 0, shares: 0, digged: false, collected: false, mix: null, type: 0, uri: ""
         };
     }
@@ -418,6 +419,8 @@ var Feed = (function () {
         var inflight = null;
         var fetches = 0;
         var fromCache = 0;
+        /* 当成已经有了的条目（直播换一批时是正在放的那个直播间，新的一批不从它开始）。 */
+        if (opts && opts.skip) { for (var k = 0; k < opts.skip.length; k++) { if (opts.skip[k]) { seen[opts.skip[k]] = true; } } }
         if (K.cache) {
             var cached = loadCache(kind);
             for (var c = 0; c < cached.length; c++) {

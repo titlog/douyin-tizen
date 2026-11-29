@@ -406,6 +406,17 @@
                 });
             }).then(function () { return switchStep("直播里下一个直播间", KEY.DOWN); })
               .then(function () {
+                /* 一直待在一个直播间里，下一个是很久以前拿到的（11-29：看了 6 小时，往下走连着五个 404）：下键要换一批再放。
+                 * 把下一个的「拿到的时间」往前拨 11 分钟冒充。 */
+                var f0 = window.__app.feedNow(), nx = f0.peekNext();
+                if (!nx) { check("直播间放得太晚换一批", false, "下一个直播间还没取到，造不出来"); return; }
+                nx.got = Date.now() - 11 * 60000;
+                return switchStep("直播间放得太晚换一批（下键）", KEY.DOWN).then(function () {
+                    var f1 = window.__app.feedNow(), it = window.__app.current() || {};
+                    check("直播间放得太晚换一批", f1 !== f0 && f1.kind === "live" && f1.position() === 0 && !!it.live && it.got > nx.got,
+                          "换了一批=" + (f1 !== f0) + "，位置 #" + f1.position() + "，放的这个是 " + Math.round((Date.now() - (it.got || 0)) / 1000) + " 秒前拿到的");
+                });
+            }).then(function () {
                 /* 直播 → 标签栏上右三下：精选、关注、推荐。 */
                 viaTabs(KEY.RIGHT, 3);
                 return waitShown("", 15000);

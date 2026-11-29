@@ -518,8 +518,19 @@
 
     function next(cause) {
         if (busy || view !== "feed") { return; }
-        busy = true;
         var f = feed();
+        /* 下一个直播间是很久以前拿到的：换一批。离开标签再回来那条（LIVE_STALE）管不到一直待在直播间里的人 —— 11-29 一台 Tizen 6.5
+         * 在一个直播间看了 6 小时，主播下播后往下走的全是 6 小时前那批拉流地址，FLV 连着五个 404，屏幕上说「可能是网络问题」。 */
+        if (f.kind === "live" && !topPage()) {
+            var nx = f.peekNext();
+            if (nx && nx.got && Date.now() - nx.got > LIVE_STALE) {
+                Log.report("播放", "下一个直播间（#" + (f.position() + 1) + "）是 " + Math.round((Date.now() - nx.got) / 60000) + " 分钟前拿到的，换一批直播间");
+                var cur = f.current();
+                feeds.live = f = Feed.create("live", {skip: [cur && cur.id]});
+                resumeAt.live = 0;
+            }
+        }
+        busy = true;
         var myTab = tab;
         if (!f.peekNext()) { $("loading").className = "show"; }
         f.next().then(function (item) {
