@@ -2,10 +2,10 @@
 
 **中文 · [English](#english)**
 
-给三星 Tizen 电视做的抖音客户端，用遥控器刷。电视直连抖音：**没有后端，没有代理，没有服务器，
-登录状态只存在电视本机。**
+三星 Tizen 电视上的抖音客户端，用遥控器刷。电视直接连抖音，中间不经过任何服务器，
+登录状态只存在电视上。
 
-> **与抖音、字节跳动、三星均无关联。** 个人项目，MIT 协议。
+> **和抖音、字节跳动、三星都没有关系。** 个人项目，MIT 协议。
 > 兄弟项目：[bilibili-tizen](https://github.com/titlog/bilibili-tizen)、[telegram-tizen](https://github.com/titlog/telegram-tizen)。
 
 <!-- 一行两张，八张一样大。用 HTML 表格：没有 Markdown 表格那一行空表头。 -->
@@ -38,12 +38,12 @@
 - **精选**：三列网格挑着看，看的时候上下键接着刷，返回键回到网格。
 - **直播**：上下键换直播间，进一个直播间 1 秒多出画面。
 - **扫码登录**：官网的登录页在隐藏框里打开，二维码搬到电视上放大。
-- **「我」**：观看历史、喜欢、收藏三排网格 —— 手机上刷到收藏了的，坐到沙发上在电视上放。
+- **「我」**：观看历史、喜欢、收藏三排网格，手机上收藏的视频可以在电视上看。
 - **暂停时按下键**选中右边那一列的头像，上下键往下走、确认键进：
   - **头像 → 作者主页**：资料、作品网格，往下翻自动加载；
   - **合集**：选集，焦点在正在看的那一集，接着放，下键就是下一集；
   - **评论**：右边列出评论，能展开回复（只读）。
-- 横屏竖屏都铺好，切换有上推动画；常驻的 MSE 播放管线，换一条 0.2–0.5 秒。
+- 横屏、竖屏视频都按比例摆好，切换时有上推动画；下一条提前缓冲好，换一条只要 0.2–0.5 秒。
 - 播放和观看历史照官网的方式上报，手机上也看得到。
 - **自动更新**（1.2.0 起）：开着应用时查到新版本就在后台下载，下次打开生效，屏幕上提示「已更新到 x.y.z」。
 - **诊断日志**（1.2.1 起）：出问题时，应用会收集一些排查必要的运行信息传给开发者，不会泄露个人隐私。「我」里可以关掉；
@@ -52,9 +52,9 @@
 
 ## 怎么做到的
 
-抖音网页接口要 `a_bogus` 签名，而签名 SDK 只有跑在 `www.douyin.com` 的页面里才签得对。三星电视的 web widget
-能对 `www.douyin.com` 的 iframe 执行脚本，所以在一个隐藏框里让官网自己的 SDK 签名 —— 「签名桥」。
-来龙去脉、全部测量和踩过的坑在 [`CLAUDE.md`](CLAUDE.md)。
+抖音网页接口要 `a_bogus` 签名，而签名 SDK 只有跑在 `www.douyin.com` 的页面里才签得对。三星电视上的网页应用
+能往 `www.douyin.com` 的 iframe 里执行脚本，所以在一个隐藏的框里让官网自己的 SDK 来签名（代码里叫「签名桥」）。
+详细经过、测量和踩过的坑在 [`CLAUDE.md`](CLAUDE.md)。
 
 ## 我的电视能装吗
 
@@ -68,7 +68,7 @@
 
 ## 安装
 
-三星商店不收第三方客户端，只能侧载。**只需要一次**，之后电视上直接开。两条路：
+三星商店不收第三方客户端，只能侧载。**只需要装一次**，之后在电视上直接打开。有两种装法：
 
 | | 装发布包（推荐） | 从源码装 |
 |---|---|---|
@@ -115,12 +115,12 @@ zsh tools/deploy.sh          # 打包、签名、安装、启动
 
 ## 调试
 
-零售机上看不到日志，应用自己往电脑上报：
+零售电视上看不到日志，所以由应用自己把日志发到电脑上：
 
 ```bash
 node tools/collect.mjs       # 终端 1：在 8098 端口收日志
 zsh tools/deploy.sh          # 终端 2
-zsh tools/deploy.sh --selftest   # 在电视上无人值守地走一遍：刷、暂停、切标签、作者主页……
+zsh tools/deploy.sh --selftest   # 在电视上自动走一遍：刷、暂停、切标签、作者主页……
 ```
 
 自测构建会自己换视频、暂停，看之前记得再跑一次普通的 `deploy.sh`。
@@ -135,7 +135,7 @@ app/          客户端（ES5，没有构建步骤）
   js/vendor/     mp4box.js
 spike/        当初摸清平台的探测工装和桌面测试台
 tools/        部署、发布包（release.sh）、日志收集、lint、自动更新（update-*.mjs）
-CLAUDE.md     全部发现、坑，以及怎么在零售机上调试
+CLAUDE.md     测量结果、踩过的坑，以及怎么在零售电视上调试
 ```
 
 ## 协议
@@ -147,25 +147,25 @@ MIT。`app/js/vendor/mp4box.js` 是 BSD-3-Clause，见 [`mp4box.LICENSE`](app/js
 
 ## English
 
-A Douyin (TikTok China) client for Samsung Tizen TVs, driven by the remote. The TV talks to Douyin directly —
-no backend, no proxy, no server; the login stays on the set.
+A Douyin (TikTok China) client for Samsung Tizen TVs, used with the remote. The TV connects to Douyin directly,
+with no server in between, and the login stays on the TV.
 
 - Five tabs (live / featured / following / recommended / me). Following and recommended: up and down to browse, autoplay next.
 - Left and right skip back / forward 10 s. To change tabs, pause and press up to reach the tab bar, then left / right; down to return.
 - Featured is a three-column grid to pick from; while watching, up and down keep browsing, Back returns to the grid.
 - Live: up and down to change rooms; a room shows picture in a little over a second.
 - QR sign-in: the official login page runs in a hidden frame and its QR code is shown full size on the TV.
-- "Me": your watch history, likes and favourites as grids — save it on the phone, watch it on the TV.
+- "Me": your watch history, likes and favourites as grids, so videos you saved on your phone can be watched on the TV.
 - Pause and press down to pick the uploader (profile and videos), the series (episode list, continues from the
   current episode) or the comments (read-only side panel with replies).
-- A resident MSE pipeline: switching videos takes 0.2–0.5 s.
+- The next video is buffered ahead, so switching takes 0.2–0.5 s.
 - Self-update from 1.2.0: a newer signed version is downloaded in the background and runs from the next launch.
 - Diagnostic logs from 1.2.1: when something goes wrong, the app sends the developer the information needed to find out why,
   and nothing that identifies you. It can be switched off under 我 ("me"); when reporting a problem, quote the TV's code shown there.
 
 Douyin's web API wants an `a_bogus` signature that only the site's own SDK, running on `www.douyin.com`, produces
-correctly. A Tizen web widget can script a `www.douyin.com` iframe, so the official SDK signs requests in a hidden
-frame. The details, measurements and pitfalls are in [`CLAUDE.md`](CLAUDE.md) (Chinese).
+correctly. A web app on a Samsung TV can run scripts inside a `www.douyin.com` iframe, so the official SDK signs the
+requests in a hidden frame. The details, measurements and pitfalls are in [`CLAUDE.md`](CLAUDE.md) (Chinese).
 
 Tested on a 2023 Samsung CU7090 (Tizen 9.0); the diagnostic logs show sets on Tizen 5.5, 6.5, 9.0 and 10.0 in use. It needs
 Tizen 5.5 or later (roughly 2020 models onwards; 6.0 before 1.4.9) — Douyin's own web code runs in the TV's browser, and older
