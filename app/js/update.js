@@ -6,7 +6,7 @@
  * 引擎没有 crypto.subtle 的电视什么都验不了，所以永远不更新。
  *
  * 只在下次启动生效，绝不在跑着的时候换：在放着的视频底下换代码是这个应用不需要的一类 bug。唯一的例外是电视睡了半小时以上
- * 醒来的那一刻（applyNow，由 app.js 挑时候调）：重新加载页面，换上下好的版本。每次开机一分钟后
+ * 醒来的那一刻（applyWhenOnline，由 app.js 挑时候调）：网络通了就重新加载页面，换上下好的版本。每次开机一分钟后
  * 查一次（不看上次什么时候查的），开着就每六小时一次、从后台回来离上次超过一小时也查，查失败了早点再查（waitAfter）。不像 bilibili 那样避开「正在播放」：
  * 这里一直在播放。manifest 不到 1KB，更新包几百 KB、每个版本只下一次。
  *
@@ -177,13 +177,59 @@ var Update = (function () {
         if (Boot.isBad && Boot.isBad(m.version)) { return ""; }
         return m.version;
     }
-    /* 重新加载页面，之后照启动的规矩由 boot.js 选代码（走不到首页的照样标坏、退回）。这一行先进诊断日志那一圈（pagehide 时存盘）；
-     * 等一秒，让已经发出去的请求（刚退出的那部片子的进度之类）走完。 */
-    function applyNow(why) {
+    /* 网络通了再重新加载，之后照启动的规矩由 boot.js 选代码（走不到首页的照样标坏、退回）。
+     *
+     * 不当场换：电视醒来的头 6–20 秒常常还没有网络（bilibili-tizen 的 docs/历史续播与唤醒.md），那时重新加载就是带着错误启动 ——
+     * telegram 停在「连不上 Telegram」、抖音的签名框起不来。所以先往第一个 manifest 地址发一个小请求（带个参数绕开 HTTP 缓存：缓存里拿到的
+     * 证明不了什么），每 PROBE_EVERY 一次，答了才换，PROBE_FOR 还没答就算了。等的时候观众可能已经开始用了：过了 grace 毫秒之后按过键，
+     * 或者 opts.ok() 说这一屏不是了，这次就不换，opts.gaveUp(原因) 告诉 app.js（它可以欠到以后再换）。日志先进诊断日志那一圈
+     * （pagehide 时存盘）；重新加载前等一秒，让已经发出去的请求（刚退出的那部片子的进度之类）走完。 */
+    var PROBE_FOR = 40000, PROBE_EVERY = 2000, lastKey = 0, applying = false;
+    function applyWhenOnline(why, opts) {
+        opts = opts || {};
         var v = pending();
-        if (!v) { return false; }
-        report("update", why + "：重新加载页面，换上下好的 " + v + "（正在跑 " + Boot.info().running + "）");
-        setTimeout(function () { try { location.reload(); } catch (e) {} }, 1000);
+        if (!v || applying) { return false; }
+        applying = true;
+        var t0 = now(), tries = 0, grace = opts.grace || 0;
+        function still() {
+            if (lastKey > t0 && now() - t0 > grace) { return false; }
+            try { return !opts.ok || !!opts.ok(); } catch (e) { return false; }
+        }
+        function stop(reason) {
+            applying = false;
+            report("update", why + "：" + reason + "，下好的 " + v + " 这次不换");
+            if (opts.gaveUp) { try { opts.gaveUp(reason); } catch (e) {} }
+        }
+        function online() {
+            if (!still()) { stop("等网络的时候观众开始用了（" + Math.round((now() - t0) / 1000) + " 秒）"); return; }
+            report("update", why + "：网络通了（" + ((now() - t0) / 1000).toFixed(1) + " 秒，问了 " + tries + " 次），重新加载页面，换上下好的 " +
+                   v + "（正在跑 " + Boot.info().running + "）");
+            setTimeout(function () {
+                if (!still()) { stop("重新加载之前观众开始用了"); return; }
+                try { location.reload(); } catch (e) { applying = false; }
+            }, 1000);
+        }
+        function probe() {
+            if (!still()) { stop("等网络的时候观众开始用了（" + Math.round((now() - t0) / 1000) + " 秒）"); return; }
+            tries++;
+            var x = new XMLHttpRequest(), settled = false;
+            function retry() {
+                if (settled) { return; }
+                settled = true;
+                if (now() - t0 >= PROBE_FOR) { stop(Math.round(PROBE_FOR / 1000) + " 秒里网络一直没通（问了 " + tries + " 次）"); return; }
+                setTimeout(probe, PROBE_EVERY);
+            }
+            x.onload = function () { if (settled) { return; } if (!x.status) { retry(); return; } settled = true; online(); };
+            x.onerror = retry;
+            x.ontimeout = retry;
+            try {
+                var u = manifestUrls()[0];
+                x.open("GET", u + (u.indexOf("?") < 0 ? "?" : "&") + "online=" + now(), true);
+                x.timeout = 4000;
+                x.send();
+            } catch (e) { retry(); }
+        }
+        probe();
         return true;
     }
 
@@ -303,6 +349,7 @@ var Update = (function () {
         schedule(FIRST_DELAY);
     }
     if (typeof document !== "undefined" && document.addEventListener) {
+        try { document.addEventListener("keydown", function () { lastKey = now(); }, true); } catch (e) {}
         try {
             document.addEventListener("visibilitychange", function () {
                 if (document.hidden) { hiddenAt = now(); return; }
@@ -340,7 +387,7 @@ var Update = (function () {
         wake: wake,
         /* 醒来时换上下好的版本（见 RELOAD_AWAY）：fn(离开了多少毫秒)，app.js 在里面决定换不换。_woke 给自测和 update-e2e 假装醒来。 */
         pending: pending,
-        applyNow: applyNow,
+        applyWhenOnline: applyWhenOnline,
         RELOAD_AWAY: RELOAD_AWAY,
         onWake: function (fn) { wakeFns.push(fn); },
         _woke: function (away) { lastWoke = 0; woke(away); },

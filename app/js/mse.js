@@ -276,12 +276,14 @@ var Mse = (function () {
                 e.replay[kind] = null;
                 trace("重放 " + kind + " 槽" + e.slot + " " + parts.length + " 段");
                 s.appendBuffer(buf);
+                e.appends = (e.appends || 0) + 1;
                 e.replays++;
                 e.replayBytes += buf.byteLength;
                 return;
             } else {
                 trace("段 " + kind + " 槽" + e.slot + (e === cur ? "（在放）" : ""));
                 s.appendBuffer(op.buf);
+                e.appends = (e.appends || 0) + 1;
                 /* 这一条最后一个 GOP 里 append 过的段：从含关键帧的那段起。音频每帧都是关键帧，只留一段。 */
                 if (op.sync) { e.gop[kind] = [op.buf]; } else { e.gop[kind].push(op.buf); }
             }
@@ -365,25 +367,33 @@ var Mse = (function () {
 
     // ---------- 每条视频 ----------
 
+    /* 挤出槽的不能是正在放的（cur），也不能是正在切过去的那一条（showing）：show() 等它备好的那一两秒里 cur 还是上一条，
+     * 它要是最久没用的，别的条目一来就把它挤掉 —— 2026-12-01 一台沙特的 Tizen 9 连按三下下键，切过去的那条「备好 槽1」，
+     * 槽里却是空的（t=0.02 前方缓冲 0，readyState=1 一直 seeking），一秒半后关了应用。到底是谁挤的日志说不清，这两样都不该被挤。 */
+    var showing = "";
     function takeSlot(e) {
         var i, oldest = null;
         for (i = 0; i < NSLOTS; i++) { if (!slots[i]) { slots[i] = e; return i; } }
         for (i = 0; i < NSLOTS; i++) {
-            if (slots[i] !== cur && (!oldest || slots[i].usedAt < oldest.usedAt)) { oldest = slots[i]; }
+            if (slots[i] !== cur && slots[i].id !== showing && (!oldest || slots[i].usedAt < oldest.usedAt)) { oldest = slots[i]; }
         }
         var k = oldest.slot;
-        drop(oldest);
+        drop(oldest, e);
         slots[k] = e;
         return k;
     }
-    function drop(e) {
+    /* forE：腾出这个槽给谁。删旧数据算进它的 pending —— 它「备好」要等旧的真删掉了。原来不算：删旧的排在别的条目的
+     * append 后面还没轮到，新的这条一段都还没 append（现取、第一块凑不满一段），「备好」照样报了，show() 看见槽里有缓冲
+     * （上一个住户留下的开头 KEEP_HEAD 秒）当成自己的，不续取就 seek 过去，随后旧数据删掉，槽里空了。2026-12-01 沙特那台
+     * 「备好 槽1 … 槽里 0.0–8.0」，正好是上一条留下的 8 秒，窗口里一次「段 video 槽1」都没有。 */
+    function drop(e, forE) {
         e.dead = true;
         abort(e);
         if (e.slot >= 0 && slots[e.slot] === e) {
             slots[e.slot] = null;
             if (sb) {
-                enqueue("video", {remove: [e.base, e.base + SLOT]});
-                enqueue("audio", {remove: [e.base, e.base + SLOT]});
+                enqueue("video", {remove: [e.base, e.base + SLOT], e: forE});
+                enqueue("audio", {remove: [e.base, e.base + SLOT], e: forE});
             }
         }
         if (items[e.id] === e) { delete items[e.id]; }
@@ -550,6 +560,8 @@ var Mse = (function () {
             if (!e.info) { throw unusable("moov 没解析出来"); }
             return drained(e);
         }).then(function () {
+            /* append 队列里被扔掉的段也算「放完了」（pump 见 dead 就丢）：等的时候被挤掉的，这里才看得出来。 */
+            if (e.dead) { throw new Error("等的时候被挤出了槽"); }
             e.prepMs = Date.now() - e.t0;
             R("备好 槽" + e.slot + " " + e.vw + "x" + e.vh + " " + Math.round(e.dur) + "s " + e.codec + " | moov " + mb(e.moov) + "，取 " + mb(e.next) +
               "，转封装 " + e.remuxMs + "ms，共 " + e.prepMs + "ms" + (e.now ? "（现取）" : "") +
@@ -780,8 +792,18 @@ var Mse = (function () {
             endedSent = false;
             var e0 = items[item.id];
             if (!(e0 && e0.info && !e0.pending)) { try { el.pause(); } catch (x) {} }
-            return prepare(item, true).then(function (e) {
+            showing = item.id;
+            return prepare(item, true).then(null, function (err) {
+                /* 等的时候被挤出了槽：再取一次（新的一份），不要把空槽当备好了切过去。 */
+                if (g !== showGen || !/挤出了槽/.test(err && err.message)) { throw err; }
+                R("切过去的这一条等的时候被挤出了槽，重新取一次 | " + Diag.priv((item.desc || "").slice(0, 12)));
+                return prepare(item, true);
+            }).then(null, function (err) {
+                if (g === showGen) { showing = ""; }    // 没备好：不再护着它，别让一个槽一直挤不掉
+                throw err;
+            }).then(function (e) {
                 if (g !== showGen) { return null; }
+                showing = "";
                 if (prev && prev !== e) { trimAway(prev); }
                 if (prev && stallFrom && Date.now() - stallFrom >= 700) { stallReport(Date.now() - stallFrom, prev); }
                 cur = e;
@@ -801,6 +823,12 @@ var Mse = (function () {
                 var first = firstIn(e);
                 var target = t ? e.base + t : (first >= 0 ? first : e.base);
                 var r = rangeAt(target);
+                /* 槽里有缓冲、这一条却一段都没 append 过：是上一个住户的（见 drop），不能 seek 过去当自己的放 —— 当没有，续取。 */
+                if (r && !e.appends) {
+                    R("切过去的这一条还没 append 过，槽" + e.slot + "里的缓冲（" + slotRanges(e) + "）是别的条目留下的，重新取 | " + Diag.priv((item.desc || "").slice(0, 12)));
+                    r = null;
+                    if (first >= 0 && !t) { target = e.base; }
+                }
                 if (e.trimmed || !r) {
                     resync(e, (r ? r.end : target) - e.base);
                     e.trimmed = false;
