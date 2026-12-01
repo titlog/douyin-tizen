@@ -29,6 +29,7 @@ for a in "$@"; do
     --like) SELFTEST='"like"' ;;    # 点赞、收藏各一来一回。没有 ticket guard 头时 Act 不发；2026-10-18 不带头发过一次，服务器作废了登录
     --tall) SELFTEST='"tall"' ;;    # 假装电视的 H.264 解不了高过 1088 的画面：竖屏片要学到上限、矮一档放起来（约 1 分钟）
     --livecodec) SELFTEST='"livecodec"' ;;  # 假装问询说高的 H.265 不行 / H.265 解码失败 / 什么都解不了：直播挑档、降档、最后停下来说解不了（4 步，约 2 分钟）
+    --wakeupdate) SELFTEST='"wakeupdate"' ;;  # 醒来时换上下好的版本：查到测试版本后切到后台一分多钟再切回来，应当重新加载（要 DOUYIN_UPDATE_MANIFEST）
     --diag) SELFTEST='"diag"' ;;    # 诊断日志：「我」里手动传一次、关掉再打开、造一次出事自动传（约 1 分钟）；
                                     # 传到 DOUYIN_DIAG_TO 给的地址，没给（或是 off）就传到这台电脑上的 node ../bilibili-tizen/tools/diag-local.mjs（先开着）
   esac

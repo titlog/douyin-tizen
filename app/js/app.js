@@ -1144,6 +1144,23 @@
             try { Update.init({ report: Log.report, notice: function (t) { toast(t, 4000); } }); }
             catch (e) { Log.report("update", "Update.init 抛异常：" + (e && e.message)); }
         }
+        /* 睡了半小时以上醒来、有下好的新版本：当场重新加载换上（update.js 的 applyNow，2026-12-01）。刷视频的地方随时可以换 ——
+         * 醒来本来就是该换一批的时候（精选也是一个标签，重新加载回到推荐，和 bilibili 醒来回到推荐一样）。扫码页、作者主页、选集、「我」
+         * 不动：前者可能正有人举着手机对着二维码，后几个是观众自己点进去的地方（照 bilibili 的规矩，搜索、「我的」不替观众换掉）。
+         * 下好的版本等下次醒来或打开。 */
+        try {
+            Update.onWake(function (away) {
+                var v = away >= Update.RELOAD_AWAY ? Update.pending() : "";
+                if (!v) { return; }
+                var mins = Math.round(away / 60000), stay = view === "login" ? "扫码页" : "";
+                for (var i = 0; i < pages.length && !stay; i++) {
+                    if (!pages[i].root) { stay = pages[i].page.kind === "mix" ? "选集" : "作者主页"; }
+                    else if (pages[i].page.kind === "me") { stay = "「我」"; }
+                }
+                if (stay) { Log.report("update", "醒来（离开了 " + mins + " 分钟）时在" + stay + "，下好的 " + v + " 等下次醒来或打开"); return; }
+                Update.applyNow("醒来（离开了 " + mins + " 分钟）");
+            });
+        } catch (e) {}
         /* 这次启动 boot.js 扔掉了一个走不到首页的更新包。观众什么都看不到（照常跑安装包），开发者只能从这里知道。 */
         try {
             var bootNote = Boot.info().note || "";

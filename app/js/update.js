@@ -5,7 +5,8 @@
  * 更新包的主机都不必可信 —— GitHub、jsDelivr、被劫持的 DNS 在这个文件眼里一样：字节要么验得过，要么扔掉。
  * 引擎没有 crypto.subtle 的电视什么都验不了，所以永远不更新。
  *
- * 只在下次启动生效，绝不在跑着的时候换：在放着的视频底下换代码是这个应用不需要的一类 bug。每次开机一分钟后
+ * 只在下次启动生效，绝不在跑着的时候换：在放着的视频底下换代码是这个应用不需要的一类 bug。唯一的例外是电视睡了半小时以上
+ * 醒来的那一刻（applyNow，由 app.js 挑时候调）：重新加载页面，换上下好的版本。每次开机一分钟后
  * 查一次（不看上次什么时候查的），开着就每六小时一次、从后台回来离上次超过一小时也查，查失败了早点再查（waitAfter）。不像 bilibili 那样避开「正在播放」：
  * 这里一直在播放。manifest 不到 1KB，更新包几百 KB、每个版本只下一次。
  *
@@ -161,6 +162,42 @@ var Update = (function () {
         return m && Boot.cmp(m.version, running) > 0 ? m.version : "";
     }
 
+    /* ---- 醒来时换上下好的版本（2026-12-01） ---- */
+
+    /* 离开这么久再回来，之前下好的版本当场换上：重新加载页面，什么时候换由 app.js 定（onWake）。原来只在下次启动生效，可 Tizen
+     * 多半是挂起不是重开 —— 11-30 bilibili-tizen 一台电视 11-29 18:11 就下好了 1.6.2，挂起 23 小时醒来，整晚跑的还是 1.6.0。
+     * 半小时：是关机再开，不是看了一眼别的应用。 */
+    var RELOAD_AWAY = 30 * 60000;
+
+    /* 下次启动 boot.js 会跑的那个下好的版本（比正在跑的新、shell 认得、没标坏），没有就是空串。 */
+    function pending() {
+        var m = stored(), running = Boot.info().running;
+        if (!m || !m.version || Boot.cmp(m.version, running) <= 0) { return ""; }
+        if ((m.shell || 1) > Boot.SHELL) { return ""; }
+        if (Boot.isBad && Boot.isBad(m.version)) { return ""; }
+        return m.version;
+    }
+    /* 重新加载页面，之后照启动的规矩由 boot.js 选代码（走不到首页的照样标坏、退回）。这一行先进诊断日志那一圈（pagehide 时存盘）；
+     * 等一秒，让已经发出去的请求（刚退出的那部片子的进度之类）走完。 */
+    function applyNow(why) {
+        var v = pending();
+        if (!v) { return false; }
+        report("update", why + "：重新加载页面，换上下好的 " + v + "（正在跑 " + Boot.info().running + "）");
+        setTimeout(function () { try { location.reload(); } catch (e) {} }, 1000);
+        return true;
+    }
+
+    /* 醒来的两路信号（照 bilibili-tizen app.js 的 wokeUp）：页面藏起来又回来（visibilitychange），或者心跳停跳 —— 挂起时定时器
+     * 不跑，有的电视挂起不发 visibilitychange。同一次醒来两路都到只算一次；不到一分钟的不算（系统浮层、看了一眼别的应用）。 */
+    var AWAY_MIN = 60000, BEAT = 30000;
+    var hiddenAt = 0, lastBeat = now(), lastWoke = 0, wakeFns = [];
+    function woke(away) {
+        var t = now();
+        if (t - lastWoke < AWAY_MIN) { return; }
+        lastWoke = t;
+        for (var i = 0; i < wakeFns.length; i++) { try { wakeFns[i](away); } catch (e) {} }
+    }
+
     /* 先写更新包、后写 meta：boot.js 先读 meta，所以有 meta 就一定有写完整的更新包。 */
     function keep(m, text) {
         del(Boot.keys.meta);
@@ -266,7 +303,22 @@ var Update = (function () {
         schedule(FIRST_DELAY);
     }
     if (typeof document !== "undefined" && document.addEventListener) {
-        try { document.addEventListener("visibilitychange", function () { if (!document.hidden) { wake(); } }); } catch (e) {}
+        try {
+            document.addEventListener("visibilitychange", function () {
+                if (document.hidden) { hiddenAt = now(); return; }
+                var away = hiddenAt ? now() - hiddenAt : 0;
+                hiddenAt = 0;
+                lastBeat = now();
+                wake();
+                if (away >= AWAY_MIN) { woke(away); }
+            });
+        } catch (e) {}
+        /* 藏着的时候不算：后台页面的定时器本来就被拖慢。（tools/update-verify 的沙箱里没有 setInterval。） */
+        if (typeof setInterval === "function") { setInterval(function () {
+            var t = now(), gap = t - lastBeat;
+            lastBeat = t;
+            if (!document.hidden && gap > BEAT + AWAY_MIN) { wake(); woke(gap); }
+        }, BEAT); }
     }
 
     return {
@@ -286,6 +338,12 @@ var Update = (function () {
         },
         check: function (done) { check(function (r) { rearm(); if (done) { done(r); } }); },
         wake: wake,
+        /* 醒来时换上下好的版本（见 RELOAD_AWAY）：fn(离开了多少毫秒)，app.js 在里面决定换不换。_woke 给自测和 update-e2e 假装醒来。 */
+        pending: pending,
+        applyNow: applyNow,
+        RELOAD_AWAY: RELOAD_AWAY,
+        onWake: function (fn) { wakeFns.push(fn); },
+        _woke: function (away) { lastWoke = 0; woke(away); },
         status: function () {
             var info = Boot.info(), last = parse(get(K_LAST)) || {};
             return {

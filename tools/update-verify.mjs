@@ -288,5 +288,17 @@ let n1 = on9(s), n2 = on9(s);
 ok(n1.join() === "已更新到 9.0.0" && n2.length === 0, "第一次跑 9.0.0 提示「" + n1.join() + "」，第二次不提示");
 ok(initWith(storage()).length === 0, "跑安装包不提示");
 
+console.log("醒来时换上下好的版本：Update.pending() 认哪个（12-01）");
+const pend = (store, running) => {
+  const c = loadUpdate({ localStorage: store, setTimeout: () => 0, clearTimeout() {} });
+  c.Boot.info = () => ({ packaged: "1.2.0", running, note: "" });
+  return c.Update.pending();
+};
+ok(pend(storage({ "dy.update.meta": meta("9.0.0") }), "1.2.0") === "9.0.0", "下好的 9.0.0 比正在跑的 1.2.0 新 → 9.0.0");
+ok(pend(storage({ "dy.update.meta": meta("9.0.0") }), "9.0.0") === "", "正在跑的就是它 → 空");
+ok(pend(storage(), "1.2.0") === "", "没下过 → 空");
+ok(pend(storage({ "dy.update.meta": meta("9.0.0"), "dy.update.bad": JSON.stringify({ "9.0.0": 1 }) }), "1.2.0") === "", "标坏过 → 空");
+ok(pend(storage({ "dy.update.meta": meta("9.0.0", { shell: 99 }) }), "1.2.0") === "", "要新安装包才能跑（shell 太新）→ 空");
+
 console.log(failed ? `✗ ${failed} 处不对` : "✓ 自更新全部通过");
 process.exit(failed ? 1 : 0);

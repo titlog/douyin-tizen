@@ -183,6 +183,7 @@ zsh tools/deploy.sh --livecodec          # 假装问询说高的 H.265 不行 / 
 node tools/live-verify.mjs               # 直播挑档、降档、mpegts 出错时不当场拆的离线验证（deploy、release 都卡着它）
 node tools/bridge-verify.mjs             # 签名桥离线验证：重建时在途的请求、Argus 的 403、放行时加了哪些参数（deploy、release 都卡着它）
 zsh tools/deploy.sh --diag               # 诊断日志：「我」里手动传、关掉再开、造一次出事自动传（6 步，1 分钟）；先开 node ../bilibili-tizen/tools/diag-local.mjs
+DOUYIN_UPDATE_MANIFEST=… zsh tools/deploy.sh --wakeupdate   # 醒来时换上下好的版本：查到测试版本后用 tizen run 开别的应用一分多钟再开回来，应当重新加载（2 步）
 node tools/diag-verify.mjs               # 诊断日志离线验证：去隐私、什么时候传、源码里没包起来的作者名和文案（deploy、release 都卡着它）
 node ../bilibili-tizen/tools/diag-logs.mjs --app douyin-tizen   # 读别人电视传上来的（--device 编号 / <id>）
 ```
@@ -728,6 +729,14 @@ Playwright 的 Chrome 关掉跨域检查，按 `STEPS` 派发按键、截图；`
 - **没有设置页**：没有开关、没有「现在检查」。第一次跑一个新下载的版本时屏幕正中提示一次「已更新到 x.y.z」（4 秒），
   这是观众唯一知道更新到了的途径。
 - 启动检查：onload 走完、之后两秒没有 `window.onerror` 才 `Boot.ok()`（`Log.errors()` 数着）。不等第一条视频：断网不是代码坏了。
+- **醒来时换上**（2026-12-01，1.4.13，三个应用一起）：原来只在下次启动生效，可 Tizen 多半是挂起不是重开（11-30 bilibili 那边一台电视下好 1.6.2
+  之后挂起 23 小时醒来，整晚还跑 1.6.0）。update.js 自己认醒来（页面藏起来又回来，或者心跳停跳 —— 照 bilibili 的 `wokeUp`，不到一分钟的不算），
+  `Update.onWake(fn)` 告诉 app.js；**离开半小时以上**（`Update.RELOAD_AWAY`）、有下好的版本（`Update.pending()`：比正在跑的新、shell 认得、没标坏）
+  就 `Update.applyNow` 重新加载页面（日志 `update: 醒来（离开了 N 分钟）：重新加载页面，换上下好的 X（正在跑 Y）`），换上之后照常提示「已更新到 X」。
+  刷视频的地方（推荐、关注、直播、精选）当场换；扫码页、作者主页、选集、「我」不换，等下次醒来或打开。测过：`update-verify` 五条（`pending()`）；
+  `update-e2e` 一段（页面藏起来、时钟拨 5 分钟不换，拨 31 分钟自己重新加载跑上 9.0.7、提示「已更新到 9.0.7」）；电视上
+  `DOUYIN_UPDATE_MANIFEST=… zsh tools/deploy.sh --wakeupdate`：查到测试版本 1.4.12.1、门槛临时降到一分钟，`tizen run` 开别的应用 77 秒再开回来
+  （同一个进程，是恢复不是重开）→ `醒来：离开了 77 秒` → 重新加载，跑的是 1.4.12.1、1.6 秒出画面。
 - 在电视上测更新：`DOUYIN_UPDATE_MANIFEST=http://<这台电脑>:<端口>/manifest.json zsh tools/deploy.sh` 装一个去那里查的开发构建
   （只有 REPORT_TO 非空的构建认它）；更新包用 `node tools/update-release.mjs --worktree --base http://<这台电脑>:<端口>/ --out <目录>` 打，
   `config.xml` 和 `boot.js` 的 `PACKAGED_FALLBACK` 临时改低一档再部署，测完改回、删掉那份测试 manifest。

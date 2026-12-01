@@ -156,6 +156,39 @@ ok(s.info.running === "9.0.0" && !s.toasts.includes("已更新到 9.0.0"), "再�
 r = await check();
 ok(/版本不更高/.test(r), "再查一次（还是 9.0.0）：" + r);
 
+console.log("发布 9.0.7，不重开：睡了半小时以上醒来时换上（12-01）");
+publish("9.0.7", marker("9.0.7"));
+r = await check();
+ok(/^已下载 9\.0\.7/.test(r), "检查：" + r);
+ok(await page.evaluate(() => Update.pending()) === "9.0.7", "Update.pending() = 9.0.7");
+/* 页面藏起来、时钟往前拨 min 分钟、再回来 —— update.js 自己的 visibilitychange 那一路。 */
+const sleepFor = (min) => page.evaluate((min) => {
+  window.__e2eSamePage = 1;
+  const real = window.__e2eGetTime || (window.__e2eGetTime = Date.prototype.getTime);
+  const show = (hidden) => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  show(true);
+  const off = (window.__e2eOff || 0) + min * 60000;
+  window.__e2eOff = off;
+  Date.prototype.getTime = function () { return real.call(this) + off; };
+  show(false);
+}, min);
+await sleepFor(5);
+await sleep(1500);
+ok((await state()).info.running === "9.0.0" && await page.evaluate(() => window.__e2eSamePage === 1), "藏起来 5 分钟再回来：不重新加载，还是 9.0.0");
+const reloaded = page.waitForEvent("load", { timeout: 8000 }).then(() => true, () => false);
+await sleepFor(31);
+ok(await reloaded, "藏起来 31 分钟再回来：页面自己重新加载了");
+await sleep(2500);
+s = await state();
+ok(s.info.running === "9.0.7" && s.marker === "9.0.7" && s.booted, "重新加载之后跑的是 9.0.7，应用正常启动");
+ok(s.toasts.includes("已更新到 9.0.7"), "屏幕上提示「已更新到 9.0.7」（观众知道为什么刚才重新加载了）");
+ok(s.booting === null, "两秒的检查照常走完、清掉了 booting");
+ok(reports.some((x) => /^update: 醒来（离开了 31 分钟）：重新加载页面，换上下好的 9\.0\.7（正在跑 9\.0\.0）/.test(x)), "日志说了为什么重新加载");
+
 console.log("对照：同一个 9.1.0，CSP 去掉 blob:（等于 config.xml 没改）");
 publish("9.1.0", marker("9.1.0"));
 r = await check();

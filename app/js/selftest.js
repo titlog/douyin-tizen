@@ -1339,7 +1339,39 @@
         }).then(function () { done(); }, function (e) { done("中止：" + e.message + "（" + fails + "/" + steps + " 步失败）"); });
     }
 
-    var MODES = {livecodec: liveCodecRun, tall: tallRun, abseek: abSeek, soak: soak, qr: qrOnly, diag: diagRun, ab: ab, seek: seekRun, author: authorOnly, grid: gridRun, cold: coldRun, probe: probeRun, me: meRun, mix: mixRun, like: likeRun};
+    /* --wakeupdate（2026-12-01）：睡了半小时以上醒来、有下好的版本，当场重新加载换上（update.js 的 applyNow、app.js 的 onWake）。
+     * 两轮页面加载，靠 localStorage 接上：第一轮查到测试版本、把门槛临时降到一分钟，等着被切到后台一分多钟再切回来（用 tizen run 开
+     * 别的应用、再开回这个）—— 走的是电视上真的 visibilitychange；第二轮说跑的是哪一版。要一个开发构建指着本机的更新源
+     * （DOUYIN_UPDATE_MANIFEST=… zsh tools/deploy.sh --wakeupdate）。 */
+    function wakeRun() {
+        var K = "st.wakeupdate", was = null;
+        try { was = JSON.parse(localStorage.getItem(K)); } catch (e) {}
+        if (was && !(Date.now() - was.at < 600000)) { was = null; }     // 上一次没跑完留下的
+        function end() { Log.report("SELFTEST", fails ? "结束，" + fails + "/" + steps + " 步失败" : "结束，全部通过（" + steps + " 步）"); }
+        if (was && was.expect) {
+            try { localStorage.removeItem(K); } catch (e) {}
+            var running = Boot.info().running;
+            check("切回来之后重新加载了，跑的是下好的 " + was.expect, running === was.expect, "跑的是 " + running);
+            return waitShown("", 40000).then(function (ms) { check("重新加载之后出画面", ms >= 0, ms + "ms"); end(); });
+        }
+        return waitShown("", 40000).then(function (ms) {
+            check("启动出画面", ms >= 0, ms + "ms");
+            return new Promise(function (ok) { Update.check(ok); });
+        }).then(function (r) {
+            var v = Update.pending();
+            check("查到测试版本、下好了", !!v, r + " → 等着换上的 " + (v || "（没有）"));
+            if (!v) { throw new Error("没有下好的版本"); }
+            Update.RELOAD_AWAY = 60000;
+            /* 分得开「切回来、醒来、重新加载」和「tizen run 把应用整个重开了」：后者没有这两行 */
+            document.addEventListener("visibilitychange", function () { Log.report("SELFTEST", "页面" + (document.hidden ? "藏起来了" : "回来了")); });
+            Update.onWake(function (away) { Log.report("SELFTEST", "醒来：离开了 " + Math.round(away / 1000) + " 秒，等着换上的 " + (Update.pending() || "（没有）")); });
+            try { localStorage.setItem(K, JSON.stringify({ expect: v, at: Date.now() })); } catch (e) {}
+            Log.report("SELFTEST", "等着：把应用切到后台一分多钟再切回来（门槛临时降到 1 分钟），切回来应当重新加载、换上 " + v);
+            return wait(300000).then(function () { check("五分钟内被切到后台又切回来、重新加载了", false, "还在这一轮"); end(); });
+        }).then(null, function (e) { Log.report("SELFTEST", "中止：" + e.message); });
+    }
+
+    var MODES = {wakeupdate: wakeRun, livecodec: liveCodecRun, tall: tallRun, abseek: abSeek, soak: soak, qr: qrOnly, diag: diagRun, ab: ab, seek: seekRun, author: authorOnly, grid: gridRun, cold: coldRun, probe: probeRun, me: meRun, mix: mixRun, like: likeRun};
     if (SELFTEST === "mse" || SELFTEST === "splice" || SELFTEST === "livemse") { return; }   // js/msespike.js 自己跑
     window.addEventListener("load", function () { setTimeout(MODES[SELFTEST] || run, 500); });
 })();
