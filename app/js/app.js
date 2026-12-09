@@ -535,6 +535,7 @@
         if (!f.peekNext()) { $("loading").className = "show"; }
         f.next().then(function (item) {
             busy = false;
+            netRounds = 0;
             if (tab !== myTab || view !== "feed" || feed() !== f) { return; }   // 等的时候观众切走了（或进出了网格页）
             $("loading").className = "";
             Log.report("播放", f.name + " #" + f.position() + " " + cause + " " + item.id + " " + Diag.priv(item.author || "") + " " +
@@ -551,6 +552,11 @@
                 /* 自己放完了最后一条：停在这儿。不停的话 MSE 的播放头停在槽尾，12 秒后看门狗当成卡住。按键的只提示。 */
                 if (cause === "播完" && !Player.isPaused()) { togglePause(); }
                 toast(lastMsg(f), 3000);
+            } else if (f.isEmpty() && NET_RE.test(e.message)) {
+                $("empty-msg").textContent = "连不上抖音，网络通了会自己重试";
+                Player.stop();
+                setView("empty");
+                waitForDouyin(f.name + "取不到内容：" + e.message);
             } else if (f.isEmpty()) {
                 $("empty-msg").textContent = f.kind === "follow" ? "你关注的人最近没有新视频" : "这里暂时没有内容（" + e.message + "）";
                 Player.stop();
@@ -856,6 +862,50 @@
         enterTab(tab, "重试");
     }
 
+    /* 连不上抖音时等网络回来、自己重试（2026-12-09）。sfj8pmjr：一台土耳其的 Tizen 9 启动时签名桥的框落在 Chrome 的断网页上，推荐三次
+     * 「连接失败」4 秒内用完重试，之后一直停在「这里暂时没有内容」、当出事传了一份，不会自己再试。现在屏幕上说连不上、在等；每 3 秒（一分钟后
+     * 每 15 秒）在主 realm 问一次 www.douyin.com/robots.txt（主 realm 不受 CORS 约束，答了任何状态码都算通，照 update.js 的 applyWhenOnline），
+     * 通了就重建签名桥、登录态没问成的再问一次、还停在空页上就重新进这个标签。等满一分钟还不通才当出事传 —— 网络自己回来的不传。
+     * 通了、重试又失败（框还是加载不上）的，下一轮先多等一会儿再问，不在一个打不开的框上打转。 */
+    var NET_RE = /连接失败|超时|无响应|框没加载上|脚本加载失败|镜像都加载不了/;
+    var netWait = null, netRounds = 0;
+    function waitForDouyin(why) {
+        if (netWait) { return; }
+        var w = netWait = {t0: Date.now(), tries: 0, told: false};
+        netRounds++;
+        Log.report("网络", "连不上抖音（" + why + "），等网络通了自己重试" + (netRounds > 1 ? "（第 " + netRounds + " 轮）" : ""));
+        function probe() {
+            if (netWait !== w) { return; }
+            w.tries++;
+            var x = new XMLHttpRequest(), done = false;
+            var end = function () {
+                if (done || netWait !== w) { return; }
+                done = true;
+                var waited = Date.now() - w.t0;
+                if (x.status > 0) { back(waited, x.status); return; }
+                if (!w.told && waited >= 60000) { w.told = true; Diag.incident("连不上抖音，等了一分钟还不通（" + why + "）"); }
+                setTimeout(probe, waited < 60000 ? 3000 : 15000);
+            };
+            x.onloadend = end;
+            try {
+                x.open("GET", "https://www.douyin.com/robots.txt?online=" + Date.now());
+                x.timeout = 5000;
+                x.send();
+            } catch (e) { setTimeout(end, 0); }
+        }
+        function back(waited, status) {
+            netWait = null;
+            Log.report("网络", "通了（等了 " + (waited / 1000).toFixed(1) + " 秒，问了 " + w.tries + " 次，HTTP " + status + "），重建签名桥" +
+                       (Account.unsure() ? "、再查一次登录态" : "") + (view === "empty" ? "、重新取" : ""));
+            Bridge.reset().then(null, function (e) { Log.report("bridge", "网络回来后重建：" + e.message); }).then(function () {
+                return Account.unsure() ? Account.check("网络回来") : null;
+            }).then(function () {
+                if (view === "empty") { retryTab(); }
+            });
+        }
+        setTimeout(probe, Math.min(30000, 3000 * netRounds));
+    }
+
     /* 「我」顶上那一排的「退出登录」：按两次确认键。 */
     function logoutPress() {
         if (Date.now() - logoutAt >= 3000) { logoutAt = Date.now(); Grid.say("再按一次确认键退出登录"); return; }
@@ -870,6 +920,9 @@
 
     function exitPrompt() {
         if (Date.now() - backAt < 2000) {
+            /* 观众自己退出的记一行、马上存下来（2026-12-09）：三台 Tizen 9 中途「新的一次启动」，分不清是崩溃还是按了两次返回键 */
+            Log.report("退出", "观众按两次返回键退出（" + view + "，" + (tab >= 0 ? TABS[tab].name : "-") + "）");
+            Diag.flush();
             try { tizen.application.getCurrentApplication().exit(); } catch (err) {}
         } else {
             backAt = Date.now();
@@ -963,7 +1016,9 @@
             return;
         }
         toast(why === "太慢" ? "这条加载太慢，跳到下一条" : why === "直播：解不了" ? "这台电视解不了这个直播间的画面，换下一个" : "这条放不了，跳到下一条", 1500);
-        setTimeout(function () { next("出错跳过"); }, 800);
+        /* 只跳过放不了的这一条：这 800ms 里观众自己按了上下键、切了标签，就不再替他往下跳（2026-12-09，同一秒两次报错连跳两条，见 player.js 的 fail） */
+        var f0 = feed(), failed = it;
+        setTimeout(function () { if (view === "feed" && feed() === f0 && f0.current() === failed) { next("出错跳过"); } }, 800);
     });
 
     function onKey(e) {
@@ -1093,6 +1148,19 @@
         Log.report("看过", Feed.watchedReport());
         registerKeys();
         document.addEventListener("keydown", onKey);
+        /* 页面藏起来、回来各记一行（2026-12-09）：下一份日志里「新的一次启动」前面有没有「藏起来了」，分得开被系统关掉、崩溃和观众切走。
+         * 藏起来时马上存（diag.js 自己的那次 persist 在这一行之前）。 */
+        var hiddenSince = 0;
+        document.addEventListener("visibilitychange", function () {
+            if (document.hidden) {
+                hiddenSince = Date.now();
+                Log.report("页面", "藏起来了（" + view + "，" + (tab >= 0 ? TABS[tab].name : "-") + "）");
+                Diag.flush();
+            } else {
+                Log.report("页面", "回来了" + (hiddenSince ? "（离开了 " + Math.round((Date.now() - hiddenSince) / 1000) + " 秒）" : ""));
+                hiddenSince = 0;
+            }
+        });
         Player.init($("va"));
         makeFeeds();
         tab = START_TAB;
@@ -1121,7 +1189,9 @@
                     Log.report("bridge", "第三次起来了");
                 }, function (e3) {
                     Log.report("bridge", "第三次也起不来：" + e3.message);
-                    trouble("连不上抖音：" + e3.message, 15000);
+                    /* 连不上（断网、框落在断网页上）：等网络，回来自己重建；等满一分钟才当出事（waitForDouyin）。别的原因照旧说、照旧传 */
+                    if (NET_RE.test(e3.message)) { toast("连不上抖音，网络通了会自己重试", 8000); waitForDouyin("签名桥起不来：" + e3.message); }
+                    else { trouble("连不上抖音：" + e3.message, 15000); }
                 });
             });
         }).then(function () {

@@ -188,6 +188,10 @@ var Bridge = (function () {
             try { void win.location.href; } catch (e) {
                 throw new Error("框不可访问（" + e.name + "）—— 这台机器的 widget 不允许跨域 iframe 脚本");
             }
+            /* 框加载完了不等于在 douyin.com 上：连不上时它落在 Chrome 的断网页（chromewebdata）上，onload 照样来，SDK 照样装得上（它们在别的主机上），
+             * 原来就报「就绪」，之后每个接口几百毫秒「连接失败」（2026-12-06 sfj8pmjr、12-09 zzxgjkhv）。这算框没加载上。 */
+            var host = frameHost();
+            if (!/(^|\.)douyin\.com$/.test(host)) { throw new Error("框没加载上 www.douyin.com（落在 " + host + "）"); }
             return installSdk(win);
         }).then(function (how) {
             Log.report("bridge", "就绪 " + (Date.now() - t0) + "ms（框 " + marks.frame + " ttwid " + marks.ttwid +

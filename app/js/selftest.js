@@ -417,9 +417,24 @@
                           "换了一批=" + (f1 !== f0) + "，位置 #" + f1.position() + "，放的这个是 " + Math.round((Date.now() - (it.got || 0)) / 1000) + " 秒前拿到的");
                 });
             }).then(function () {
-                /* 直播 → 标签栏上右三下：精选、关注、推荐。 */
-                viaTabs(KEY.RIGHT, 3);
-                return waitShown("", 15000);
+                /* 直播 → 标签栏上右四下（隔 300ms，像人按）：精选、关注、推荐、停在「我」。2026-12-05 w6ym9qts：推荐那条要现取（直播拆了点播管线），
+                 * 观众已经到了「我」它才备好，在扫码页后面带着声音放了起来。停 6 秒，元素要一直停着、播放头不动；再左一下回推荐。 */
+                if (!st().paused) { key(KEY.ENTER); }
+                key(KEY.UP);
+                var el = document.getElementById("va");
+                key(KEY.RIGHT);
+                return wait(300).then(function () { key(KEY.RIGHT); return wait(300); })
+                    .then(function () { key(KEY.RIGHT); return wait(300); })
+                    .then(function () { key(KEY.RIGHT); key(KEY.DOWN); return wait(1000); })
+                    .then(function () {
+                        var t1 = el.currentTime;
+                        return wait(5000).then(function () {
+                            check("路过推荐停在「我」，视频没在后面放起来", window.__app.tab() === "me" && el.paused && Math.abs(el.currentTime - t1) < 0.1,
+                                  "标签=" + window.__app.tab() + "，视图=" + window.__app.view() + "，元素" + (el.paused ? "停着" : "在放") + "，5 秒里播放头 " + t1.toFixed(2) + " → " + el.currentTime.toFixed(2));
+                            key(KEY.LEFT);           // 回推荐（「我」的二维码页 / 顶上那一排最左边，左键就是推荐）
+                            return waitShown("", 15000);
+                        });
+                    });
             }).then(function () {
                 return wait(2500).then(function () {
                     var s2 = st();

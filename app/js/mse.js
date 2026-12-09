@@ -784,6 +784,13 @@ var Mse = (function () {
         /* 自测 --ab：撤封面前先别续取的闸。 */
         setHold: function (ms) { HOLD_MS = ms; },
 
+        /* 离开视频页（Player.stop 只暂停、管线留着）：还在等的 show 作废，备好了也不 seek、不 play() —— 不然它在「我」、扫码页后面
+         * 带着声音放起来（2026-12-05 w6ym9qts）。槽里备好的数据留着，回来时照样用；cur 不动，回到同一条接着放的那条路不受影响。 */
+        cancelShow: function () {
+            if (showing && items[showing]) { items[showing].urgent = false; }
+            showGen++;
+            showing = "";
+        },
         /* 放这一条：备好（没预热过就现取）→ seek 到它的槽。返回 {e, target}；被后来的 show 顶掉返回 null。 */
         show: function (item, startAt) {
             var g = ++showGen, prev = cur;

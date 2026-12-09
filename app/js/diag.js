@@ -327,6 +327,8 @@ var Diag = (function () {
             }
         },
         upload: function (done) { send("在「我」里手动上传", true, done); },
+        /* 马上存下这一圈（不等 PERSIST_EVERY）：退出前、页面藏起来时 app.js 记了一行就调 */
+        flush: persist,
         enabled: enabled,
         setEnabled: function (on) {
             if (on) { del(K_OFF); return; }

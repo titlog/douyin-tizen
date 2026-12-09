@@ -4,7 +4,8 @@
  *   - 重建签名桥时还没回来的请求：当场拒掉，GET 在新框上再发一次、由新框答（以前等满外面那 15 秒报「超时」——
  *     2026-10-28 一台电视作者资料 11 次里 8 次这样），写请求不重发；
  *   - Argus 的 403 不计入「连续 3 次失败就重建」，并且那一行说清签名 SDK 加了哪些参数、UIFID_TEMP 在不在（不报值）；
- *   - 作品列表放行了也报一次加了哪些参数（每个接口每次运行一次，不报值），和被拦的那行对得上（2026-11-25）。
+ *   - 作品列表放行了也报一次加了哪些参数（每个接口每次运行一次，不报值），和被拦的那行对得上（2026-11-25）；
+ *   - 框落在 Chrome 的断网页（chromewebdata）上不算就绪：不装 SDK、ready() 拒掉，网络回来再建一次就好（2026-12-09，sfj8pmjr）。
  *
  *   node tools/bridge-verify.mjs
  */
@@ -14,7 +15,7 @@ import assert from "node:assert/strict";
 const src = fs.readFileSync(new URL("../app/js/bridge.js", import.meta.url), "utf8");
 const logs = [];
 const pending = [];          // XHRs that have not answered, per frame
-let mode = "hang", frameNo = 0, argusBody = "";
+let mode = "hang", frameNo = 0, argusBody = "", landOn = "www.douyin.com", injected = 0;
 function makeWin(n) {
   const win = { n, bdms: undefined, _SdkGlueInit() { win.bdms = { init() {} }; } };
   class XHR {
@@ -30,8 +31,8 @@ function makeWin(n) {
     }
   }
   win.XMLHttpRequest = XHR;
-  win.document = { head: { appendChild(s) { setTimeout(() => s.onload(), 1); } }, createElement() { return {}; }, cookie: "ttwid=1; UIFID_TEMP=abc" };
-  win.location = { href: "https://www.douyin.com/robots.txt", host: "www.douyin.com" };
+  win.document = { head: { appendChild(s) { injected++; setTimeout(() => s.onload(), 1); } }, createElement() { return {}; }, cookie: "ttwid=1; UIFID_TEMP=abc" };
+  win.location = landOn === "www.douyin.com" ? { href: "https://www.douyin.com/robots.txt", host: "www.douyin.com" } : { href: "chrome-error://" + landOn + "/", host: landOn };
   win.performance = { getEntriesByType() { return []; } };
   return win;
 }
@@ -97,5 +98,17 @@ const passed = logs.filter((l) => /放行了（aweme\/post\/）/.test(l));
 assert.equal(passed.length, 1, "once per path per run: " + passed.join(" / "));
 assert.ok(/加上的参数\[a_bogus,uifid,verifyFp\] UIFID_TEMP 在，和 uifid 一样/.test(passed[0]), passed[0]);
 assert.ok(!/abc|=x/.test(passed[0]), "no values in the line: " + passed[0]);
-console.log("✓ bridge: rebuild rejects in-flight (GET re-sent, POST not), Argus not counted, Argus line names params, a pass says once what was added\n  " +
+// 6. The frame lands on Chrome's offline page (chromewebdata): onload still fires, but that is not ready — no SDK goes in, ready()
+//    rejects (it used to say 就绪 and every request then failed in a few hundred ms). Once the network is back a rebuild works.
+landOn = "chromewebdata";
+const inj0 = injected;
+const offline = await B.reset().then(() => "ready", (e) => e.message);
+assert.equal(offline, "框没加载上 www.douyin.com（落在 chromewebdata）");
+assert.equal(injected, inj0, "no SDK injected into the offline page");
+const viaGet = await B.get("/aweme/v1/web/tab/feed/", {}).then(() => "ok", (e) => e.message);
+assert.equal(viaGet, "框没加载上 www.douyin.com（落在 chromewebdata）", "a request fails with the same reason");
+landOn = "www.douyin.com"; mode = "ok";
+await B.reset();
+assert.equal((await B.get("/aweme/v1/web/tab/feed/", {})).frame, frameNo, "back online: the rebuilt frame answers");
+console.log("✓ bridge: rebuild rejects in-flight (GET re-sent, POST not), Argus not counted, Argus line names params, a pass says once what was added, offline page is not ready\n  " +
   line + "\n  " + passed[0]);

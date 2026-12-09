@@ -17,6 +17,9 @@ var Account = (function () {
     "use strict";
 
     var state = {known: false, loggedIn: false};
+    /* 这一次没问成（签名桥没起来、两个接口都连不上）：登录态是猜的，网络回来要再问一次（app.js 的 waitForDouyin，2026-12-09）。
+     * 原来两个接口都「连接失败」也判成未登录 —— 登录着的人断网开机，回来以后「我」、关注是二维码。 */
+    var unsure = false;
     /* 第一次查清楚登录态时兑现。启动时第一条视频比登录态先到（有缓存时签名桥在第一帧之后才起），它的观看历史要等这个。 */
     var markKnown;
     var knownP = new Promise(function (r) { markKnown = r; });
@@ -34,17 +37,20 @@ var Account = (function () {
         }).then(function (r) {
             var h = r[0], n = r[1];
             var names = Bridge.cookieNames();
-            state = {known: true, loggedIn: h.status_code === 0};
+            var asked = !/^错误:/.test(String(h.status_code)) || !/^错误:/.test(String(n.status_code));
+            unsure = !asked;
+            state = {known: true, loggedIn: asked ? h.status_code === 0 : state.loggedIn};
             markKnown();
             Log.report("account", why + " → history/read status_code=" + h.status_code + " " + (h.status_msg || "") +
                        " | notice/count status_code=" + n.status_code + " " + (n.status_msg || "") +
-                       " → 判为" + (state.loggedIn ? "已登录" : "未登录") +
+                       (asked ? " → 判为" : " → 两个都没问成，先按") + (state.loggedIn ? "已登录" : "未登录") + (asked ? "" : "处理，网络回来再问") +
                        " | 框里可见的 cookie（" + names.length + " 个）：" + names.sort().join(","));
             return state;
         }, function (e) {
             /* 也算「已知」—— 不然等登录态的标签会一直等下去。 */
             Log.report("account", why + " → 签名桥没起来（" + e.message + "），按" + (state.loggedIn ? "已登录" : "未登录") + "处理");
             state = {known: true, loggedIn: state.loggedIn};
+            unsure = true;
             markKnown();
             return state;
         });
@@ -90,6 +96,7 @@ var Account = (function () {
         forgetProfile: function () { profileP = null; },
         loggedIn: function () { return state.loggedIn; },
         whenKnown: function () { return knownP; },
-        known: function () { return state.known; }
+        known: function () { return state.known; },
+        unsure: function () { return unsure; }
     };
 })();

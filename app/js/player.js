@@ -39,6 +39,21 @@ var Player = (function () {
     var gen = 0;
     var handlers = {};
     var item = null;
+    /* 一次 play（一个 gen）只报一次放不了（2026-12-09）：看门狗的「卡住」和 MSE 的「15 秒没收到新字节」同一秒都来，直播是「卡住」和
+     * mpegts 的 NetworkError —— 两次都交给 app，它数成连续两条、排两个「出错跳过」，下一条一次都没试就被跳过（zzxgjkhv、pttr6mbm、7dv3jmak）。
+     * 后来的那次只记一行。 */
+    var errGen = -1, errDupGen = -1;
+    function fail(why) {
+        if (errGen === gen) {
+            if (errDupGen !== gen) {
+                errDupGen = gen;
+                Log.report("播放", "同一条又报了一次放不了（" + why + "），已经报过，不再算 | " + (item ? (item.live ? item.room : item.id) : ""));
+            }
+            return;
+        }
+        errGen = gen;
+        if (handlers.error) { handlers.error(why); }
+    }
     var switchAt = 0, told = true, usedWarm = "", fellBack = false;
     var marks = {};            // 这一次切换里各事件第一次出现的时刻（相对 switchAt）
     var playNote = "";         // 调用方附在「到画面」那行里的说明
@@ -195,7 +210,7 @@ var Player = (function () {
         place(null);
         Log.report("直播", "放不了：这台电视一档都解不了（" + why + "）| " + it.room);
         var g = gen;
-        setTimeout(function () { if (g === gen && handlers.error) { handlers.error("直播：解不了"); } }, 0);
+        setTimeout(function () { if (g === gen) { fail("直播：解不了"); } }, 0);
     }
     /* 挑档挑出来的这一档放成了（出画面后走了 2 秒）：每种编码 + 尺寸说一次。 */
     function livePlayed() {
@@ -222,7 +237,7 @@ var Player = (function () {
             if (flvP === p) { stopFlv(); }
             if (g !== gen) { return; }                   // 这期间已经换了台
             if (picked && s && early && DECODE.test(why)) { stepDown(it, s, why); return; }
-            if (handlers.error) { handlers.error("直播：" + why); }
+            fail("直播：" + why);
         }, 0);
     }
     function playFlv(it) {
@@ -301,7 +316,15 @@ var Player = (function () {
         ["loadedmetadata", "loadeddata", "canplay", "seeked"].forEach(function (name) {
             el.addEventListener(name, function () { if (!told && !marks[name]) { marks[name] = Date.now() - switchAt; } });
         });
-        el.addEventListener("playing", function () { shown(); });
+        el.addEventListener("playing", function () {
+            /* 兜底：离开了视频页（item 是空的）元素却放起来了 —— 不管是谁让它放的，停下，说一句 */
+            if (!item && !el.paused) {
+                try { el.pause(); } catch (e) {}
+                Log.report("播放", "离开视频页后元素自己放起来了（" + (engine || "无管线") + "，t=" + el.currentTime.toFixed(1) + "），暂停");
+                return;
+            }
+            shown();
+        });
         el.addEventListener("progress", function () { srcProgress++; });
     }
 
@@ -374,7 +397,7 @@ var Player = (function () {
                        (src.indexOf("blob:") === 0 ? "blob" : src.indexOf("/aweme/v1/play/") >= 0 ? "跳转接口" : "CDN " + src.split("/")[2]) +
                        (Feed.ratioOf(item) ? " 档=" + Feed.ratioOf(item) : "") + " readyState=" + el.readyState + " " + el.videoWidth + "x" + el.videoHeight +
                        "，切过来 " + (Date.now() - switchAt) + "ms" + (told ? "，出过画面" : "，没出过画面") + afterLive() + " | " + item.id);
-            if (handlers.error) { handlers.error("video error " + code); }
+            fail("video error " + code);
         });
         el.addEventListener("timeupdate", function () {
             if (item && handlers.progress) { handlers.progress(rel(), relDur()); }
@@ -483,7 +506,7 @@ var Player = (function () {
                 return;
             }
             Log.report("播放", "MSE 备不好这条：" + err.message + " | " + Diag.priv(it.desc.slice(0, 16)));
-            if (handlers.error) { handlers.error("MSE：" + err.message); }
+            fail("MSE：" + err.message);
         });
     }
 
@@ -561,6 +584,7 @@ var Player = (function () {
     setInterval(function () {
         if (!item || paused) { stuckSince = 0; return; }
         if (engine === "flv" && flvFailed === gen) { return; }       // 这个直播间已经报过错了（failFlv），别再报一次
+        if (errGen === gen) { stuckSince = 0; return; }              // 这一条已经报过放不了（fail），等 app 换下一条
         if (el.currentTime !== lastTime) { lastTime = el.currentTime; stuckSince = Date.now(); return; }
         var waiting = !told || ahead() < 2;
         var bytes = !waiting ? -1 : engine === "flv" ? flvTicks : engine === "mse" || useMse(item) ? Mse.fetched(item) : srcProgress;
@@ -572,7 +596,7 @@ var Player = (function () {
             var why = capped ? "切过来 " + Math.round(FIRST_CAP / 1000) + " 秒还没出画面" : Math.round(STALL_MS / 1000) + " 秒没进展" + (waiting ? "（字节也停了）" : "");
             Log.report("卡住", why + " t=" + el.currentTime.toFixed(1) + " readyState=" + el.readyState +
                        " 前方缓冲=" + ahead().toFixed(1) + "s networkState=" + el.networkState + (useMse(item) ? " | " + Mse.pending(item) : ""));
-            if (handlers.error) { handlers.error(capped ? "太慢" : "卡住"); }
+            fail(capped ? "太慢" : "卡住");
         }
     }, 1000);
 
@@ -594,7 +618,7 @@ var Player = (function () {
                            " 不带尺寸=" + ask("hev1.1.6.L120.90") + "，hvc1 1080x1920=" + ask("hvc1.1.6.L120.90", 1080, 1920) + (hevcNo ? "：直播按尺寸挑档" : ""));
             } catch (e) {}
             Mse.on("ended", function () { if (item && engine === "mse" && !pendingLive && handlers.ended) { handlers.ended(); } });
-            Mse.on("error", function (why) { if (item && engine === "mse" && !pendingLive && handlers.error) { handlers.error(why); } });
+            Mse.on("error", function (why) { if (item && engine === "mse" && !pendingLive) { fail(why); } });
             Mse.on("fatal", function (why) { if (engine === "mse" && !pendingLive) { mseFatal(why); } });
         },
         on: function (name, fn) { handlers[name] = fn; },
@@ -705,6 +729,9 @@ var Player = (function () {
             leaveLive();
             gen++;
             item = null;
+            /* 还在等备好的那一条（Mse.show）作废：只暂停不拆管线，它备好之后照样 seek、play()，视频在「我」、扫码页、网格页后面
+             * 带着声音放起来（2026-12-05 w6ym9qts：从直播往右连按，路过推荐停在「我」，4 秒后那条备好、放了起来）。 */
+            Mse.cancelShow();
             clearTimeout(flvTimer);
             pendingLive = false;
             if (engine === "mse" && !release) { try { el.pause(); } catch (e) {} return; }
