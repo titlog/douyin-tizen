@@ -206,6 +206,8 @@ var Update = (function () {
                    v + "（正在跑 " + Boot.info().running + "）");
             setTimeout(function () {
                 if (!still()) { stop("重新加载之前观众开始用了"); return; }
+                /* 下次启动「上一次」那行说是为了换新版本走的，不是崩溃（diag.js 的 runStart） */
+                if (typeof Diag !== "undefined" && Diag.ending) { Diag.ending("为了换上 " + v + " 重新加载"); }
                 try { location.reload(); } catch (e) { applying = false; }
             }, 1000);
         }

@@ -20,7 +20,7 @@ var Diag = (function () {
     var ENDPOINT = "https://diag.titdev.nl/v1/upload";   /* bilibili-tizen/server/README.md */
     var APP = "douyin-tizen";
 
-    var K_RING = "dy.diag.ring", K_DEVICE = "dy.diag.device", K_SENT = "dy.diag.sent", K_OFF = "dy.diag.off";
+    var K_RING = "dy.diag.ring", K_DEVICE = "dy.diag.device", K_SENT = "dy.diag.sent", K_OFF = "dy.diag.off", K_RUN = "dy.run.v1";
 
     /* 600 行大约是一条视频从起播到放弃的全部，加上之前那次启动；字数上限让 localStorage 占用在 300KB 上下
      * （UTF-16），和同一份配额里的更新包（约 490KB）、推荐缓存都离得远。 */
@@ -301,11 +301,52 @@ var Diag = (function () {
         }, SETTLE);
     }
 
+    /* ---------------- 上一次是怎么结束的（2026-12-13） ----------------
+     *
+     * y3rrw5dv（Tizen 5.5）：一次「新的一次启动」前面既没有「藏起来了」也没有「退出」—— 停在扫码登录页，42 秒后就是下一次启动。
+     * 分不清是崩溃、被系统杀掉，还是那几行没来得及存（这一圈 15 秒才存一次）。现在 localStorage 里一直放着一条小记录：这次启动的时间、
+     * 在哪（app.js 给的 view、标签）、最后一次心跳（每 30 秒、每次换页），退出、藏起来、为了换新版本重新加载时写上是怎么走的。
+     * 下次启动在「新的一次启动」后面先说一行「上一次：……」。记录很小，每次换页写一下不碍事；这一圈照旧 15 秒存一次。 */
+    var run = null, RUN_BEAT = 30000;
+    var whereFn = null;         /* app.js 给的：现在在哪 */
+    function runWhere() { try { return whereFn ? String(whereFn()) : ""; } catch (e) { return ""; } }
+    function runTouch(end) {
+        if (!run) { return; }
+        var w = runWhere();
+        if (w) { run.where = w; }
+        run.last = now();
+        if (end !== undefined) { run.end = end; run.endAt = now(); }
+        put(K_RUN, JSON.stringify(run));
+    }
+    function clock(t) {
+        var d = new Date(t);
+        return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+    }
+    function lastRun(prev) {
+        var secs = function (ms) { return Math.max(0, Math.round(ms / 1000)) + " 秒"; };
+        var ago = function (t) { return secs(now() - t) + "前"; };
+        var where = prev.where || "?", end = prev.end ? prev.endAt : prev.last;
+        var up = "，开了 " + secs(end - prev.at);
+        if (prev.end === "退出") { return "观众按两次返回键退出（" + where + "，" + ago(end) + up + "）"; }
+        /* 藏着的时候心跳照跑的话，「还活了」说的是藏起来之后这个进程还在多久（被系统关掉还是一直挂着） */
+        if (prev.end === "藏起来") { return "藏起来以后没再回来（藏起来时在 " + where + "，" + ago(end) + up + "，藏起来之后还活了 " + secs(prev.last - end) + "）"; }
+        if (prev.end) { return prev.end + "（" + where + "，" + ago(end) + up + "）"; }
+        return "没正常结束：没退出、没藏起来就没了（最后在 " + where + "，最后一次心跳 " + clock(prev.last) + "，" + ago(prev.last) + up + "）";
+    }
+    function runStart() {
+        var prev = parse(get(K_RUN));
+        if (prev && prev.at) { report("上一次", lastRun(prev)); }
+        run = { at: now(), where: runWhere() || "启动", last: now(), end: "" };
+        put(K_RUN, JSON.stringify(run));
+        var beat = function () { runTouch(); setTimeout(beat, RUN_BEAT); };
+        setTimeout(beat, RUN_BEAT);
+    }
+
     if (typeof document !== "undefined" && document.addEventListener) {
         /* Tizen 多半是挂起而不是杀进程；藏起来的页面可能再也跑不到那个 15 秒的定时器。 */
         try {
             document.addEventListener("visibilitychange", function () {
-                if (document.hidden) { persist(); }
+                if (document.hidden) { runTouch("藏起来"); persist(); } else { runTouch(""); }
             });
             window.addEventListener("pagehide", persist);
         } catch (e) {}
@@ -325,7 +366,13 @@ var Diag = (function () {
                 /* 也要过了三分钟的间隔，不然补传只会被它拦下。 */
                 setTimeout(retryMissed, Math.max(RETRY_AFTER, (sentState().at || 0) + AUTO_GAP - now()));
             }
+            if (opts && opts.where) { whereFn = opts.where; }
+            runStart();
         },
+        /* 换页、换标签时 app.js 调：记下现在在哪（下次启动「上一次」那行用） */
+        touch: function () { runTouch(); },
+        /* 自己走的（退出、为了换新版本重新加载）：写上怎么走的，马上存下这一圈 */
+        ending: function (how) { runTouch(how); persist(); },
         upload: function (done) { send("在「我」里手动上传", true, done); },
         /* 马上存下这一圈（不等 PERSIST_EVERY）：退出前、页面藏起来时 app.js 记了一行就调 */
         flush: persist,

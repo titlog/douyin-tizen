@@ -317,6 +317,7 @@
 
     function setView(v) {
         view = v;
+        Diag.touch();
         $("login").className = v === "login" ? "show" : "";
         $("empty").className = v === "empty" ? "show" : "";
         if (v !== "grid") { $("grid-page").className = ""; }
@@ -562,6 +563,8 @@
                 Player.stop();
                 setView("empty");
                 Diag.incident(f.name + "取不到内容：" + e.message);
+            } else if (NET_RE.test(e.message)) {
+                waitMidway(f.name + "取不到下一条：" + e.message, {next: cause});
             } else {
                 trouble(f.name + "加载失败，按下键重试", 4000);
             }
@@ -869,9 +872,15 @@
      * 通了、重试又失败（框还是加载不上）的，下一轮先多等一会儿再问，不在一个打不开的框上打转。 */
     var NET_RE = /连接失败|超时|无响应|框没加载上|脚本加载失败|镜像都加载不了/;
     var netWait = null, netRounds = 0;
-    function waitForDouyin(why) {
-        if (netWait) { return; }
-        var w = netWait = {t0: Date.now(), tries: 0, told: false};
+    /* opts.resume：通了、签名桥重建好以后调（看视频看到一半连不上的，接着放）；opts.upNow：第一次问就通了时调，不等、不重建
+     * （连着几条放不了、抖音却是通的：不是连不上，照旧说）。 */
+    function waitForDouyin(why, opts) {
+        opts = opts || {};
+        if (netWait) {
+            if (opts.resume) { netWait.resume = opts.resume; }
+            return;
+        }
+        var w = netWait = {t0: Date.now(), tries: 0, told: false, resume: opts.resume || null, upNow: opts.upNow || null};
         netRounds++;
         Log.report("网络", "连不上抖音（" + why + "），等网络通了自己重试" + (netRounds > 1 ? "（第 " + netRounds + " 轮）" : ""));
         function probe() {
@@ -895,15 +904,52 @@
         }
         function back(waited, status) {
             netWait = null;
+            if (w.tries === 1 && w.upNow) {
+                Log.report("网络", "抖音是通的（" + (waited / 1000).toFixed(1) + " 秒，HTTP " + status + "），不是连不上");
+                w.upNow();
+                return;
+            }
             Log.report("网络", "通了（等了 " + (waited / 1000).toFixed(1) + " 秒，问了 " + w.tries + " 次，HTTP " + status + "），重建签名桥" +
-                       (Account.unsure() ? "、再查一次登录态" : "") + (view === "empty" ? "、重新取" : ""));
+                       (Account.unsure() ? "、再查一次登录态" : "") + (view === "empty" ? "、重新取" : w.resume ? "、接着放" : ""));
             Bridge.reset().then(null, function (e) { Log.report("bridge", "网络回来后重建：" + e.message); }).then(function () {
                 return Account.unsure() ? Account.check("网络回来") : null;
             }).then(function () {
                 if (view === "empty") { retryTab(); }
+                else if (w.resume) { w.resume(); }
             });
         }
         setTimeout(probe, Math.min(30000, 3000 * netRounds));
+    }
+
+    /* 看视频看到一半连不上抖音（2026-12-13）。y3rrw5dv：一台突尼斯的 Tizen 5.5 放着放着，抖音的接口、视频 CDN 都没了回音（同一时刻
+     * 诊断日志传得出去，不是电视断网），一分半钟里一条条「放不了（卡住）」跳过去，推荐又取不到下一条，停在「推荐加载失败，按下键重试」、
+     * 当出事传了一份，网络回来也不会自己再试 —— 1.4.15 的 waitForDouyin 只管推荐是空的。现在：停下这一条、说在等，照 waitForDouyin 等网络
+     * （一分钟还不通才当出事），通了重建签名桥，接着放停下的这一条（从停下的地方）；这期间观众自己换了条、换了页的，不替他接着放。
+     * upNow：连着几条放不了时先问一下 —— 抖音是通的就不是连不上，照旧说「连续好几条都放不了」（别在一个通着的网上一轮轮跳视频）。 */
+    var stallWaits = 0;       // 「连续好几条放不了」进了几轮等网络，之间一条都没放成；第 3 轮照旧说、照旧传
+    /* how.next：往下取的时候连不上（next 的出错分支）—— 这一条不停（放得好好的就接着放），通了再取一次（同样的 cause）。
+     * 不给 next：这一条放不了（卡住、收不到字节）—— 停下它，通了从停下的地方接着放它。 */
+    function waitMidway(why, how) {
+        how = how || {};
+        var f0 = feed(), it = f0.current(), ps = Player.state();
+        var at = it && !it.live && ps.id === it.id && ps.shown ? ps.t : 0;
+        if (!how.next) { Player.stop(); }
+        $("loading").className = "";
+        toast(how.upNow ? "连着几条放不了，看看是不是连不上抖音…" : "连不上抖音，网络通了会自己" + (how.next ? "往下放" : "接着放"), how.upNow ? 4000 : 8000);
+        waitForDouyin(why, {
+            upNow: how.upNow || null,
+            resume: function () {
+                if (view !== "feed" || feed() !== f0 || busy || f0.current() !== it) {
+                    Log.report("网络", "通了，观众已经换过视频或页面，不替他接着放");
+                    return;
+                }
+                errorsInRow = 0;
+                decodeInRow = 0;
+                if (how.next || !it) { next(how.next || "网络回来"); return; }
+                Log.report("播放", f0.name + " #" + f0.position() + " 网络回来，接着放 " + it.id + (at ? " @" + at.toFixed(1) + "s" : ""));
+                show(it, at, "");
+            }
+        });
     }
 
     /* 「我」顶上那一排的「退出登录」：按两次确认键。 */
@@ -922,7 +968,7 @@
         if (Date.now() - backAt < 2000) {
             /* 观众自己退出的记一行、马上存下来（2026-12-09）：三台 Tizen 9 中途「新的一次启动」，分不清是崩溃还是按了两次返回键 */
             Log.report("退出", "观众按两次返回键退出（" + view + "，" + (tab >= 0 ? TABS[tab].name : "-") + "）");
-            Diag.flush();
+            Diag.ending("退出");
             try { tizen.application.getCurrentApplication().exit(); } catch (err) {}
         } else {
             backAt = Date.now();
@@ -934,6 +980,9 @@
      * 都是先出画面、一秒内才报解码失败，计数永远到不了 5，直播页每两秒自己换一个台、没完没了，屏幕上只有「这条放不了」。 */
     var okFrom = null;        // {id, t}：这一条出画面时的播放头
     var decodeInRow = 0;      // 连着的失败里有几个是直播解码失败（元素报错 3 / 4、MSE 报错、一档都解不了）
+    /* 像是网络的放不了：看门狗的卡住、太慢，MSE 收不到字节、请求失败（player.js 的 fail 原因） */
+    var STALL_RE = /^(卡住|太慢)$|没收到新字节|连接失败|超时|无响应|HTTP 0/;
+    var stallInRow = 0, stallAsked = false;   // 连着几条是像网络的放不了；这一轮问过抖音通不通没有
     Player.on("playing", function (it) {
         okFrom = it ? {id: it.id, t: Player.state().t} : null;
         if (switchInfo && !switchInfo.playingAt) { switchInfo.playingAt = Date.now(); }
@@ -994,7 +1043,7 @@
     Player.on("ended", function () { next("播完"); });
     Player.on("progress", function (t, d) {
         var it = current();
-        if (okFrom && it && it.id === okFrom.id && t - okFrom.t >= 2) { okFrom = null; errorsInRow = 0; decodeInRow = 0; }
+        if (okFrom && it && it.id === okFrom.id && t - okFrom.t >= 2) { okFrom = null; errorsInRow = 0; decodeInRow = 0; stallWaits = 0; stallInRow = 0; stallAsked = false; }
         if (it && it.live) { return; }             // 那一行是「直播中 · N 人在看」，没有进度
         if (d && Player.state().id === watching.id) { watching.frac = Math.max(watching.frac, t / d); }
         if (d) { $("bar").style.width = (t / d * 100).toFixed(2) + "%"; }
@@ -1005,20 +1054,46 @@
         okFrom = null;
         errorsInRow++;
         decodeInRow = /^直播：(解不了|元素报错 [34]|mpegts MediaError)/.test(why) ? decodeInRow + 1 : 0;
+        stallInRow = STALL_RE.test(why) ? stallInRow + 1 : 0;
         var it = feed().current();
         Log.report("播放", "放不了（" + why + "），连续第 " + errorsInRow + " 条 | " + (it ? it.id + " " + Diag.priv(it.desc.slice(0, 16)) : ""));
-        if (errorsInRow >= 5) {
-            Player.stop();
-            /* 连着五个直播间都是解码失败：不是网络，重试也一样（2026-11-25，一类 Tizen 5.5）。说清楚，观众就知道去看别的标签。 */
-            trouble(decodeInRow >= errorsInRow ? "这台电视解不了这些直播的画面，换个标签看看吧" : "连续好几条都放不了，可能是网络问题。按下键重试", 8000);
-            errorsInRow = 0;
-            decodeInRow = 0;
+        /* 正在等网络（waitMidway / waitForDouyin）：卡住、太慢、收不到字节的不往下跳 —— 跳过去的下一条也一样放不了。停下这一条，通了接着放它。 */
+        if (netWait && STALL_RE.test(why)) {
+            Log.report("播放", "正在等网络，这一条不往下跳，通了接着放");
+            waitMidway(why);
             return;
         }
-        toast(why === "太慢" ? "这条加载太慢，跳到下一条" : why === "直播：解不了" ? "这台电视解不了这个直播间的画面，换下一个" : "这条放不了，跳到下一条", 1500);
-        /* 只跳过放不了的这一条：这 800ms 里观众自己按了上下键、切了标签，就不再替他往下跳（2026-12-09，同一秒两次报错连跳两条，见 player.js 的 fail） */
         var f0 = feed(), failed = it;
-        setTimeout(function () { if (view === "feed" && feed() === f0 && f0.current() === failed) { next("出错跳过"); } }, 800);
+        var skip = function () {
+            toast(why === "太慢" ? "这条加载太慢，跳到下一条" : why === "直播：解不了" ? "这台电视解不了这个直播间的画面，换下一个" : "这条放不了，跳到下一条", 1500);
+            /* 只跳过放不了的这一条：这 800ms 里观众自己按了上下键、切了标签，就不再替他往下跳（2026-12-09，同一秒两次报错连跳两条，见 player.js 的 fail） */
+            setTimeout(function () { if (view === "feed" && feed() === f0 && f0.current() === failed) { next("出错跳过"); } }, 800);
+        };
+        if (errorsInRow >= 5) {
+            var decode = decodeInRow >= errorsInRow;
+            errorsInRow = 0;
+            decodeInRow = 0;
+            stallInRow = 0;
+            stallAsked = false;
+            /* 连着五个直播间都是解码失败：不是网络，重试也一样（2026-11-25，一类 Tizen 5.5）。说清楚，观众就知道去看别的标签。 */
+            if (decode) { Player.stop(); trouble("这台电视解不了这些直播的画面，换个标签看看吧", 8000); return; }
+            /* 别的：先问一下抖音通不通（2026-12-13）。不通就等网络、通了接着放（waitMidway）；通的、或者等了两轮之间一条都没放成，照旧说 */
+            var giveUp = function () { Player.stop(); trouble("连续好几条都放不了，可能是网络问题。按下键重试", 8000); };
+            if (stallWaits >= 2) { giveUp(); return; }
+            stallWaits++;
+            waitMidway("连续 5 条放不了（最近：" + why + "）", {upNow: giveUp});
+            return;
+        }
+        /* 连着第 2 条卡住、收不到字节（2026-12-13）：先问一下抖音通不通，别一条条往下跳 —— y3rrw5dv 那次计数被中间放了几秒的
+         * 预热条目清了两回，一直没到 5，一分半钟跳了五条。通的就照旧跳（这一轮不再问，到第 5 条再问一次）；不通就停下等网络，通了接着放这一条。 */
+        if (stallInRow >= 2 && !stallAsked) {
+            stallAsked = true;
+            waitMidway("连着 " + stallInRow + " 条放不了（最近：" + why + "）", {upNow: function () {
+                if (view === "feed" && feed() === f0 && f0.current() === failed) { next("出错跳过"); }
+            }});
+            return;
+        }
+        skip();
     });
 
     function onKey(e) {
@@ -1142,7 +1217,10 @@
     }
 
     window.onload = function () {
-        Diag.init({ report: Log.report });
+        /* where：「上一次」那行说的「最后在哪」（diag.js 的 runStart，2026-12-13） */
+        Diag.init({ report: Log.report, where: function () {
+            return view ? view + "，" + (tab >= 0 ? where() : "-") + (Login.active() ? "，扫码页" : "") : "";
+        } });
         Log.report("engine", navigator.userAgent);
         /* 服务器还推不推看过的：这些天的累计（见 feed.js 的 watchedReport）。 */
         Log.report("看过", Feed.watchedReport());

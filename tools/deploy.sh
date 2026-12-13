@@ -14,6 +14,7 @@ for a in "$@"; do
     --selftest) SELFTEST=true ;;
     --soak) SELFTEST='"soak"' ;;
     --qr) SELFTEST='"qr"' ;;
+    --uifid) SELFTEST='"uifid"' ;;    # 装成 Tizen 5.5（签名 SDK 看不见 UIFID_TEMP）：作品列表被拦成 Uifid Not Found → 学到自己带、签名前带上 uifid 放行（2 步，20 秒）
     --author) SELFTEST='"author"' ;;  # 暂停 → 选中作者 → 作者主页 → 放 TA 的作品 → 返回两次（约 1 分钟）
     --grid) SELFTEST='"grid"' ;;      # 作者主页网格上下翻，同一轮轮换三种做法比掉帧（约 2 分钟）
     --cold) SELFTEST='"cold"' ;;      # 作者主页里挑一年以前的视频挨个点开，量冷存储多慢（约 5 分钟）
@@ -27,7 +28,7 @@ for a in "$@"; do
     --me) SELFTEST='"me"' ;;        # 「我」（观看历史 · 喜欢 · 收藏）、合集选集、评论侧栏；要已登录，只读（约 2 分钟）
     --mix) SELFTEST='"mix"' ;;      # 推荐里找一条带合集的，选集 → 接着放 → 下一集 → 返回两次；只读（约 1–3 分钟）
     --like) SELFTEST='"like"' ;;    # 点赞、收藏各一来一回。没有 ticket guard 头时 Act 不发；2026-10-18 不带头发过一次，服务器作废了登录
-    --tall) SELFTEST='"tall"' ;;    # 假装电视的 H.264 解不了高过 1088 的画面：竖屏片要学到上限、矮一档放起来（约 1 分钟）
+    --tall) SELFTEST='"tall"' ;;    # 假装电视的 H.264 解不了高过 1088 的画面：竖屏片要学到上限、矮一档放起来；宽过 1920 的横屏片卡在第一帧也要学到（约 2 分钟）
     --livecodec) SELFTEST='"livecodec"' ;;  # 假装问询说高的 H.265 不行 / H.265 解码失败 / 什么都解不了：直播挑档、降档、最后停下来说解不了（4 步，约 2 分钟）
     --wakeupdate) SELFTEST='"wakeupdate"' ;;  # 醒来时换上下好的版本：查到测试版本后切到后台一分多钟再切回来，应当重新加载（要 DOUYIN_UPDATE_MANIFEST）
     --diag) SELFTEST='"diag"' ;;    # 诊断日志：「我」里手动传一次、关掉再打开、造一次出事自动传（约 1 分钟）；
@@ -67,6 +68,8 @@ if [ "$APP" = "$ROOT/app" ]; then node "$ROOT/tools/diag-verify.mjs" >/dev/null 
 if [ "$APP" = "$ROOT/app" ]; then node "$ROOT/tools/bridge-verify.mjs" >/dev/null 2>&1 || { node "$ROOT/tools/bridge-verify.mjs"; echo "  refuse to deploy"; exit 1; }; fi
 # 直播挑档（2026-11-25）：问询说解不了高的 H.265 时挑哪一档、解码失败降档、mpegts 自己回调里出错不当场拆。
 if [ "$APP" = "$ROOT/app" ]; then node "$ROOT/tools/live-verify.mjs" >/dev/null 2>&1 || { node "$ROOT/tools/live-verify.mjs" | grep '✗' -A3; echo "  refuse to deploy"; exit 1; }; fi
+# H.264 上限管到横屏的宽（2026-12-13）：有上限时横屏挑宽不过 1920 的档、宽片卡在第一帧学到上限、矮一档重放。
+if [ "$APP" = "$ROOT/app" ]; then node "$ROOT/tools/h264cap-verify.mjs" >/dev/null 2>&1 || { node "$ROOT/tools/h264cap-verify.mjs" | grep '✗' -A3; echo "  refuse to deploy"; exit 1; }; fi
 
 # 地址、自测开关、更新源只进包，不进仓库：打完包、或者中途任何一步退出，都改回去。
 restore_config() {

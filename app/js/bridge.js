@@ -238,15 +238,41 @@ var Bridge = (function () {
                 }
             });
         } catch (e) {}
-        try {
-            frame.contentDocument.cookie.split(";").forEach(function (c) {
-                var p = c.trim().split("=");
-                if (p[0] === "UIFID_TEMP") { cookie = p.slice(1).join("="); }
-            });
-        } catch (e) {}
+        cookie = frame ? uifidCookie(frame.contentWindow) || null : null;
         return "加上的参数[" + (added.join(",") || "无") + "] UIFID_TEMP " + (cookie === null ? "不在" : "在") +
-               (uifid !== null && cookie !== null ? "，和 uifid " + (uifid === cookie ? "一样" : "不一样") : "");
+               (uifid !== null && cookie !== null ? "，和 uifid " + (uifid === cookie ? "一样" : "不一样") : "") + (x.__dyPre ? "，uifid 是自己带的（签名前）" : "");
     }
+    /* 作品列表、选集自己带 uifid（2026-12-13）。诊断日志：Tizen 5.5（Chromium 69）上签名 SDK 不加 uifid（[verifyFp,fp,(msToken,)a_bogus]，
+     * 403 Uifid Not Found），UIFID_TEMP 却在框里；Tizen 6.5 上 SDK 加了、放行。桌面测试台对着真服务器（spike/desktop-harness/uifid-probe.mjs）：
+     * SDK 最后一层在 a_bogus 后面接 `uifid,timestamp,x-secsdk-web-signature`，这个签名连 uifid 一起签 —— 所以在 SDK 底下改地址都不行
+     * （a_bogus 后面补 uifid → Signature Not Found；原样拿掉再放回 → Sign Invalid）。把框里的 document.cookie 换成看不见 UIFID_TEMP 的
+     * （装成 5.5：SDK 不加 uifid，也不加 timestamp 和那个签名，Uifid Not Found），再由我们在**签名之前**把 uifid=UIFID_TEMP 放进参数里：
+     * SDK 照样加上 timestamp 和签名，放行（18 条）；桌面照常的环境里先带上也放行，SDK 不重复加。
+     * 做法：作品列表、选集被拦成 Uifid Not Found、框里又有 UIFID_TEMP 时，学到「这台电视要自己带」（记 30 天），当场带上再发一次；之后都带。
+     * 5.5 上这样够不够没在电视上试过：5.5 上 SDK 偶尔自己加了 uifid（加在最前面）照样被拦成 Signature Not Found，可能那一层签名在 5.5 上也起不来。
+     * 「被 Argus 拦下 / 放行了」那行带「自己带了 uifid」，下一份日志就分得开。 */
+    var UIFID_PATHS = /\/aweme\/v\d\/web\/(aweme\/post|mix\/aweme)\//;
+    var UIFID_KEY = "dy.uifidpre", UIFID_DAYS = 30;
+    var uifidMode = "";       // 自测 / 测试台：""（学到了才带）、"pre"（总是带）、"off"（从不带）
+    var uifidPre = false;
+    try {
+        var up = JSON.parse(localStorage.getItem(UIFID_KEY) || "null");
+        if (up && Date.now() - up.at < UIFID_DAYS * 86400000) { uifidPre = true; } else if (up) { localStorage.removeItem(UIFID_KEY); }
+    } catch (e) {}
+    function uifidCookie(win) {
+        try {
+            /* 走 Document.prototype 上原本的 getter：测试台装 5.5 时把框里的 document.cookie 换成了 SDK 看不见 UIFID_TEMP 的 */
+            var g = win.Document && Object.getOwnPropertyDescriptor(win.Document.prototype, "cookie");
+            var cs = (g && g.get ? g.get.call(win.document) : win.document.cookie).split(";");
+            for (var i = 0; i < cs.length; i++) {
+                var p = cs[i].trim().split("=");
+                if (p[0] === "UIFID_TEMP") { return p.slice(1).join("="); }
+            }
+        } catch (e) {}
+        return "";
+    }
+    function wantUifid(path) { return UIFID_PATHS.test(path) && (uifidMode === "pre" || uifidMode === "" && uifidPre); }
+
     /* 放行了也报一次（每个接口每次运行一次，2026-11-25）：两台没登录的 Tizen 5.5 作品列表次次 Argus 403，签名 SDK 加的是
      * [verifyFp,fp,(msToken,)a_bogus]、没有 uifid，UIFID_TEMP 在 jar 里；一台没登录的 Tizen 6.0 拿到了。有了放行那一侧加了什么，
      * 两边才对得上。推荐流不查 uifid，一起报：看这个引擎上的 SDK 到底加不加 uifid。 */
@@ -268,7 +294,10 @@ var Bridge = (function () {
                 var k;
                 for (k in COMMON) { if (COMMON.hasOwnProperty(k)) { all[k] = COMMON[k]; } }
                 for (k in params) { if (params.hasOwnProperty(k)) { all[k] = params[k]; } }
+                var pre = wantUifid(path) ? uifidCookie(win) : "";
+                if (pre) { all.uifid = pre; }
                 var x = new win.XMLHttpRequest();
+                if (pre) { x.__dyPre = true; }
                 x.open(method, path + "?" + qs(all));
                 x.timeout = 12000;
                 if (method === "POST") { x.setRequestHeader("content-type", "application/x-www-form-urlencoded"); }
@@ -277,6 +306,15 @@ var Bridge = (function () {
                     /* 正文开头一起报：作品列表在签名不对时回 403「Blocked by ArgusSecurityPlugin Sign Invalid」。 */
                     if (x.status !== 200) {
                         if (/ArgusSecurityPlugin/.test(t)) { Log.report("bridge", "被 Argus 拦下（" + path.replace(/^\/aweme\/v\d\/web\//, "") + "）：" + signedWith(x)); }
+                        if (/Uifid Not Found/.test(t) && !pre && !uifidPre && uifidMode === "" && UIFID_PATHS.test(path) && uifidCookie(win)) {
+                            uifidPre = true;
+                            try { localStorage.setItem(UIFID_KEY, JSON.stringify({at: Date.now()})); } catch (e) {}
+                            Log.report("bridge", "签名 SDK 在这个引擎上不加 uifid、UIFID_TEMP 在框里：以后作品列表、选集签名前自己带上（记 " + UIFID_DAYS + " 天），这一次带上再发");
+                            var e403 = new Error("带上 uifid 再发");
+                            e403.uifidRetry = true;
+                            bad(e403);
+                            return;
+                        }
                         bad(new Error("HTTP " + x.status + (t ? " " + t.slice(0, 50) : "")));
                         return;
                     }
@@ -301,6 +339,7 @@ var Bridge = (function () {
             }), 15000, path.replace(/^\/aweme\/v\d\/web\//, ""));
         }).then(function (j) { drop(entry); if (!quiet) { failures = 0; } return j; }, function (e) {
             drop(entry);
+            if (e.uifidRetry) { return request(method, path, params, body, quiet, true); }
             if (e.rebuilt) {
                 /* 写请求不重发：旧框里那一下可能已经到了服务器 */
                 if (method === "GET" && !again) { return request(method, path, params, body, quiet, true); }
@@ -337,6 +376,12 @@ var Bridge = (function () {
         post: function (path, params, body) { return request("POST", path, params, body); },
         report: function (path, body) { return request("POST", path, {}, body, true); },
         plain: plain,
+        /* 测试台、自测：作品列表、选集带不带 uifid（""：学到了才带；"pre"：总是带；"off"：从不带） */
+        stUifid: function (mode) {
+            if (mode === "forget") { uifidPre = false; try { localStorage.removeItem(UIFID_KEY); } catch (e) {} return; }
+            uifidMode = mode || "";
+        },
+        uifidLearnt: function () { return uifidPre; },
         /* 框（www.douyin.com 源）里脚本看得见的 cookie 的名字 —— 只要名字，不碰值。 */
         cookieNames: function () {
             try {

@@ -382,7 +382,7 @@ var Player = (function () {
             /* 直播：元素的 src 是 mpegts 的 blob: 地址，不能走下面「最终地址失败、退回跳转接口」那条（会在 FLV 播放器还挂着时把 m3u8 塞给元素）。 */
             if (engine === "flv") { failFlv("元素报错 " + (el.error ? el.error.code + " " + el.error.message : "?")); return; }
             var code = el.error ? el.error.code : 0;
-            if (tallFailed(item, el.readyState >= 1 ? el.videoHeight : 0, code)) { fellBack = false; playNote += "·矮一档"; start(Feed.urlOf(item)); return; }
+            if (tallFailed(item, el.readyState >= 1 ? el.videoHeight : 0, code, el.readyState >= 1 ? el.videoWidth : 0)) { fellBack = false; playNote += "·矮一档"; start(Feed.urlOf(item)); return; }
             /* 用的是预热拿到的最终地址、而且还没出过画面：可能是签名过期，退回跳转接口一次。 */
             if (!told && !fellBack && el.src.indexOf("/aweme/v1/play/") < 0) {
                 fellBack = true;
@@ -414,7 +414,7 @@ var Player = (function () {
         engine = "";
         if (!it) { return; }
         /* 原因知道了就不算管线坏：10-27 一条竖屏片三次报错，把整场会话赶去了 src。 */
-        if (d && /^avc/.test(d.codec) && tallFailed(it, d.h, code)) { play(it, note + "·矮一档", t); return; }
+        if (d && /^avc/.test(d.codec) && tallFailed(it, d.h, code, d.w)) { play(it, note + "·矮一档", t); return; }
         mseFails++;
         if (mseFails >= 3) { mseOff = why; }
         Log.report("播放", "MSE 管线坏了（" + why + "），第 " + mseFails + " 次，" + (mseOff ? "这次会话改走 src" : "重建后接着放") +
@@ -422,20 +422,47 @@ var Player = (function () {
         play(it, note + "·重建", t);
     }
 
-    /* 这一条的 H.264 流比这台电视的解码器高（元素报错 3 或 4）：学到上限（feed.js），以后的竖屏片要矮一档，这一条也用矮一档重放。
-     * h 是解出来的高；src 常常连元数据都没到就报错，那就按条目的宽高在 1080p 那档算。已经放成 2 秒的不算（那是别的毛病）。 */
-    function tallFailed(it, h, code) {
+    /* 这一条的 H.264 流比这台电视的解码器高（或宽，元素报错 3 或 4）：学到上限（feed.js），以后高过 1088 的竖屏片、宽过 1920 的横屏片
+     * 要矮一档，这一条也用矮一档重放。h、w 是解出来的；src 常常连元数据都没到就报错，那就按条目的宽高在 1080p 那档算。
+     * 已经放成 2 秒的不算（那是别的毛病）。 */
+    function tallFailed(it, h, code, w) {
         if (!it || it.live || (code !== 3 && code !== 4) || (told && playedFrom < 0)) { return false; }
         if (/hev1|hvc1|hevc/i.test(Mse.whyBad(it))) { return false; }      // MSE 读过 moov，说它不是 H.264
-        if (!h && it.w && it.h) { var sh = Math.min(it.w, it.h); h = Math.round(it.h * Math.min(1080, sh) / sh); }
-        if (!Feed.h264Failed(h)) { return false; }
-        Log.report("播放", "这台电视的 H.264 解码器放不了 " + h + " 高的画面（元素报错 " + code + "）：以后竖屏片要 " + Feed.ratioOf(it) +
-                   "，这一条重放 | " + Diag.priv(it.desc.slice(0, 16)));
-        /* 预热拿到的是 1080p 那档的最终地址 */
+        if (!h && it.w && it.h) {
+            var sh = Math.min(it.w, it.h);
+            h = Math.round(it.h * Math.min(1080, sh) / sh);
+            w = Math.round(it.w * Math.min(1080, sh) / sh);
+        }
+        if (!Feed.h264Failed(h, w)) { return false; }
+        Log.report("播放", "这台电视的 H.264 解码器放不了 " + (h > 1088 ? h + " 高" : w + " 宽") + "的画面（元素报错 " + code + "）：" + capNote(it));
+        dropWarm();
+        return true;
+    }
+    function capNote(it) {
+        return "以后竖屏片高不过 1088、横屏片宽不过 1920，这一条要 " + Feed.ratioOf(it) + " 重放 | " + Diag.priv(it.desc.slice(0, 16));
+    }
+    /* 预热拿到的是 1080p 那档的最终地址 */
+    function dropWarm() {
         for (var id in warm) {
             if (warm.hasOwnProperty(id) && warm[id].blob) { try { URL.revokeObjectURL(warm[id].url); } catch (e) {} }
         }
         warm = {};
+    }
+    /* 宽过 1920 的 H.264 出了画面、播放头一点没走、缓冲是满的（2026-12-13，y3rrw5dv：一台 Tizen 5.5 上 2538x1080 卡在第一帧 26 秒，
+     * 整条 5.9MB 都在缓冲里、readyState=3、没有报错，被当成「放不了（卡住）」跳过）：当成解码器放不了这么宽的，学到上限，
+     * 这一条矮一档重放。只认「从出画面起一点没走、不在等数据」的；走过一段再停的、缓冲不够的照旧是卡住。 */
+    function wideStuck(it) {
+        if (engine !== "mse" || !mseE || !it || it.live || !told || playedFrom < 0 || rel() - playedFrom > 0.5) { return false; }
+        var w = mseE.vw, h = mseE.vh;
+        if (!/^avc/.test(mseE.vcodec || "") || !(w > 1920) || !Feed.h264Failed(h, w)) { return false; }
+        var t = rel(), note = playNote, buf = ahead();
+        Log.report("播放", "这台电视的 H.264 解码器放不了 " + w + " 宽的画面（出画面后播放头 " + Math.round(STALL_MS / 1000) + " 秒没走，前方缓冲 " +
+                   buf.toFixed(1) + "s，readyState=" + el.readyState + "）：" + capNote(it));
+        dropWarm();
+        Mse.detach();
+        mseE = null;
+        engine = "";
+        play(it, note + "·矮一档", t);
         return true;
     }
     /* 这一条放成了（出画面后走了 2 秒）：高过 1088 的 H.264 放成过一次，这台电视就不用矮一档。 */
@@ -490,6 +517,11 @@ var Player = (function () {
             place(r.e);
             if (stFailTall && r.e.vh > 1088 && /^avc/.test(r.e.vcodec || "")) {
                 setTimeout(function () { if (g === gen) { mseFatal("自测假装元素报错 3", 3); } }, 300);
+            }
+            /* 自测 --tall：宽过 1920 的 H.264 假装卡在第一帧（直接停元素，不走 Player.pause：看门狗只看播放头） */
+            if (stFailTall && r.e.vw > 1920 && /^avc/.test(r.e.vcodec || "")) {
+                var freeze = function () { if (g !== gen) { return; } if (!told) { setTimeout(freeze, 50); return; } try { el.pause(); } catch (e) {} };
+                freeze();
             }
             /* playing 事件是主信号；万一没来（元素一直没停过），播放头在新槽里走起来也算。 */
             var tick = function () {
@@ -593,6 +625,7 @@ var Player = (function () {
         var capped = !told && Date.now() - switchAt > FIRST_CAP;
         if (Date.now() - stuckSince > STALL_MS || capped) {
             stuckSince = 0;
+            if (!capped && !waiting && wideStuck(item)) { return; }
             var why = capped ? "切过来 " + Math.round(FIRST_CAP / 1000) + " 秒还没出画面" : Math.round(STALL_MS / 1000) + " 秒没进展" + (waiting ? "（字节也停了）" : "");
             Log.report("卡住", why + " t=" + el.currentTime.toFixed(1) + " readyState=" + el.readyState +
                        " 前方缓冲=" + ahead().toFixed(1) + "s networkState=" + el.networkState + (useMse(item) ? " | " + Mse.pending(item) : ""));
@@ -612,7 +645,7 @@ var Player = (function () {
             try {
                 var ask = function (c, w, h) { return MediaSource.isTypeSupported("video/mp4; codecs=\"" + c + "\"" + (w ? "; width=" + w + "; height=" + h : "")) ? "是" : "否"; };
                 hevcNo = ask("hev1.1.6.L120.90", 1080, 1920) === "否";
-                Log.report("解码", "H.264 上限 " + (Feed.h264Cap() || "无") + "；尺寸问询 avc1 1920x1080=" + ask("avc1.640028", 1920, 1080) + " 1080x1920=" +
+                Log.report("解码", "H.264 上限 " + (Feed.h264Cap() ? "高 " + Feed.h264Cap() + "、宽 1920" : "无") + "；尺寸问询 avc1 1920x1080=" + ask("avc1.640028", 1920, 1080) + " 1080x1920=" +
                            ask("avc1.640028", 1080, 1920) + " 540x960=" + ask("avc1.64001f", 540, 960) + "，hev1 1080x1920=" + (hevcNo ? "否" : "是") +
                            " 720x1280=" + ask("hev1.1.6.L120.90", 720, 1280) + " 540x960=" + ask("hev1.1.6.L120.90", 540, 960) + " 1920x1080=" + ask("hev1.1.6.L120.90", 1920, 1080) +
                            " 不带尺寸=" + ask("hev1.1.6.L120.90") + "，hvc1 1080x1920=" + ask("hvc1.1.6.L120.90", 1080, 1920) + (hevcNo ? "：直播按尺寸挑档" : ""));

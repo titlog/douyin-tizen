@@ -23,7 +23,7 @@ async function t(name, fn) {
 
 /* ---------------- 给 diag.js 一台电视 ---------------- */
 
-function television({ ua = "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.0) AppleWebKit/537.36", storage = new Map(), reportTo = "", diagTo = "https://diag.test/v1/upload", selftest = false, start = Date.UTC(2026, 9, 21, 4), withLog = false } = {}) {
+function television({ ua = "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.0) AppleWebKit/537.36", storage = new Map(), reportTo = "", diagTo = "https://diag.test/v1/upload", selftest = false, start = Date.UTC(2026, 9, 21, 4), withLog = false, where = null } = {}) {
   let clock = start;
   const timers = new Map(); let nextTimer = 1;
   const sent = [], reported = [], collector = [];
@@ -51,13 +51,14 @@ function television({ ua = "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.0) AppleWebKit
     setItem: (k, v) => { storage.set(k, String(v)); },
     removeItem: (k) => { storage.delete(k); },
   };
+  const docL = {};
   const sandbox = {
     Date: FakeDate, Math, JSON, String, Number, Uint8Array, RegExp,
     localStorage, XMLHttpRequest: XHR,
     navigator: { userAgent: ua },
     window: { crypto: { getRandomValues: (a) => { for (let i = 0; i < a.length; i++) a[i] = (i * 37 + 11) % 256; return a; } },
               addEventListener() {} },
-    document: { hidden: false, addEventListener() {} },
+    document: { hidden: false, addEventListener: (n, f) => { (docL[n] = docL[n] || []).push(f); } },
     console: { log() {} },
     Boot: { info: () => ({ packaged: "1.2.0", running: "1.3.0", note: "" }), scriptName: (s) => s },
     REPORT_TO: reportTo, DIAG_TO: diagTo, SELFTEST: selftest,
@@ -72,10 +73,12 @@ function television({ ua = "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.0) AppleWebKit
   const Diag = sandbox.Diag;
   if (withLog) {
     vm.runInContext(LOG, sandbox, { filename: "log.js" });
-    Diag.init({ report: sandbox.Log.report });
+    Diag.init({ report: sandbox.Log.report, where: where || undefined });
   } else {
-    Diag.init({ report: (k, d) => { reported.push(k + ": " + d); Diag.record(k, d); } });
+    Diag.init({ report: (k, d) => { reported.push(k + ": " + d); Diag.record(k, d); }, where: where || undefined });
   }
+  /* 页面藏起来 / 回来（visibilitychange） */
+  const visible = (on) => { sandbox.document.hidden = !on; (docL.visibilitychange || []).forEach((f) => f()); };
   function advance(ms) {
     const until = clock + ms;
     for (;;) {
@@ -85,7 +88,7 @@ function television({ ua = "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.0) AppleWebKit
     }
     clock = until;
   }
-  return { Diag, sent, reported, collector, storage, advance, responder, sandbox };
+  return { Diag, sent, reported, collector, storage, advance, responder, sandbox, visible };
 }
 
 const lastBody = (tv) => JSON.parse(tv.sent[tv.sent.length - 1].body);
@@ -220,9 +223,62 @@ await t("重开应用：上次的日志还在，中间有一行分界；编号�
   const b = television({ storage });
   const ring = b.Diag._test.ring();
   assert.ok(ring.some((l) => l.includes("上一次的最后一行")));
-  assert.match(ring[ring.length - 1], /新的一次启动/);
+  assert.match(ring[ring.length - 2], /新的一次启动/);
+  assert.match(ring[ring.length - 1], /上一次: /);
   assert.equal(b.Diag.status().device, a.Diag.status().device);
   assert.match(a.Diag.status().device, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+});
+
+/* ---------------- 上一次是怎么结束的（2026-12-13） ---------------- */
+
+await t("上一次没退出、没藏起来就没了：说「没正常结束」、最后在哪、最后一次心跳（30 秒一次）", () => {
+  const storage = new Map();
+  let at = "feed，推荐";
+  const a = television({ storage, where: () => at });
+  a.advance(65000);                 // 心跳在 30、60 秒
+  at = "login，我，扫码页";
+  a.Diag.touch();                   // 换页时 app.js 调
+  a.advance(10000);
+  const b = television({ storage, start: Date.UTC(2026, 9, 21, 4, 2) });
+  const line = b.reported.find((l) => /^上一次: /.test(l));
+  assert.equal(line, "上一次: 没正常结束：没退出、没藏起来就没了（最后在 login，我，扫码页，最后一次心跳 " +
+    new Date(Date.UTC(2026, 9, 21, 4, 1, 5)).toTimeString().slice(0, 8) + "，55 秒前，开了 65 秒）");
+});
+
+await t("上一次按两次返回键退出 / 藏起来以后没回来 / 为了换新版本重新加载：各说各的", () => {
+  let storage = new Map();
+  let a = television({ storage, where: () => "feed，推荐" });
+  a.advance(5000);
+  a.Diag.ending("退出");
+  let b = television({ storage, start: Date.UTC(2026, 9, 21, 4, 1) });
+  assert.equal(b.reported.find((l) => /^上一次: /.test(l)), "上一次: 观众按两次返回键退出（feed，推荐，55 秒前，开了 5 秒）");
+
+  storage = new Map();
+  a = television({ storage, where: () => "grid，我" });
+  a.advance(3000);
+  a.visible(false);
+  a.advance(40000);                 // 藏着的时候心跳照跑，也不改「藏起来」
+  b = television({ storage, start: Date.UTC(2026, 9, 21, 4, 1) });
+  assert.equal(b.reported.find((l) => /^上一次: /.test(l)), "上一次: 藏起来以后没再回来（藏起来时在 grid，我，57 秒前，开了 3 秒，藏起来之后还活了 27 秒）");
+
+  storage = new Map();
+  a = television({ storage, where: () => "feed，推荐" });
+  a.visible(false);
+  a.visible(true);                  // 回来了：又算在跑
+  a.advance(1000);
+  b = television({ storage, start: Date.UTC(2026, 9, 21, 4, 0, 31) });
+  assert.match(b.reported.find((l) => /^上一次: /.test(l)), /^上一次: 没正常结束/);
+
+  storage = new Map();
+  a = television({ storage, where: () => "feed，推荐" });
+  a.Diag.ending("为了换上 1.4.16 重新加载");
+  b = television({ storage, start: Date.UTC(2026, 9, 21, 4, 0, 2) });
+  assert.equal(b.reported.find((l) => /^上一次: /.test(l)), "上一次: 为了换上 1.4.16 重新加载（feed，推荐，2 秒前，开了 0 秒）");
+});
+
+await t("第一次启动（没有记录）：不说「上一次」", () => {
+  const tv = television();
+  assert.ok(!tv.reported.some((l) => /^上一次: /.test(l)), tv.reported.join("\n"));
 });
 
 /* ---------------- 什么时候传 ---------------- */

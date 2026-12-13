@@ -148,8 +148,11 @@ var Feed = (function () {
      * （MSE 元素报错 3，换 src 还是 3 或 4），横屏的照常，同一台电视直播的 1080x1920（H.265）也照常；telegram 那边四台 Tizen 5.5 / 6.0
      * 高于 1088 的 H.264 十四次全失败、不高于的十次全成。抖音的 ratio 按短边给档，竖屏要 540p 才是 540x960。
      * 学法：H.264 流高于 1088、解码失败，而这台电视从没放成过那么高的 —— 记下上限，30 天后作废重测；放成过一次就不再学
-     * （参考机第一条竖屏就放成了）。有上限时竖屏片挑流不高于上限的最高一档。 */
-    var CAP_KEY = "dy.h264cap", TALL_OK_KEY = "dy.h264tall", CAP = 1088, CAP_DAYS = 30;
+     * （参考机第一条竖屏就放成了）。有上限时竖屏片挑流不高于上限的最高一档。
+     * **横屏也管宽（2026-12-13）**：y3rrw5dv，一台学到了上限的 Tizen 5.5 上一条 2538x1080 的 H.264 出了画面、播放头 26 秒没走，
+     * 整条 5.9MB 都在缓冲里、readyState=3、没有报错（宽过 1920 的 H.264 在 Tizen 9 / 10 上照常放）。上限当成 1920x1088 这个框：
+     * 有上限时横屏片挑宽不过 CAP_W 的最高一档；宽的卡在第一帧也能学到上限（player.js 的 wideStuck）。 */
+    var CAP_KEY = "dy.h264cap", TALL_OK_KEY = "dy.h264tall", CAP = 1088, CAP_W = 1920, CAP_DAYS = 30;
     var capH = 0, tallOk = false, stSaved;
     function loadCap() {
         capH = 0;
@@ -162,10 +165,11 @@ var Feed = (function () {
     }
     loadCap();
     var RATIOS = [1080, 720, 540, 360];
+    /* 档按短边给：竖屏 r 档是 r x (r*h/w)，横屏是 (r*w/h) x r；比源小的档给的是源本身。 */
     function ratioFor(it) {
-        if (!capH || !it.w || !it.h || it.h <= it.w) { return "1080p"; }
+        if (!capH || !it.w || !it.h) { return "1080p"; }
         for (var i = 0; i < RATIOS.length; i++) {
-            if (Math.min(RATIOS[i], it.w) * it.h / it.w <= capH) { return RATIOS[i] + "p"; }   // 比源小的档给的是源本身
+            if (it.h > it.w ? Math.min(RATIOS[i], it.w) * it.h / it.w <= capH : Math.min(RATIOS[i], it.h) * it.w / it.h <= CAP_W) { return RATIOS[i] + "p"; }
         }
         return "360p";
     }
@@ -539,9 +543,9 @@ var Feed = (function () {
         h264Cap: function () { return capH; },
         /* 这台电视放成过高过 1088 的 H.264：直播挑档时，高过 1088 的 H.264 那一档只在放成过时才挑。 */
         h264Tall: function () { return tallOk; },
-        /* 一条 h 高的 H.264 流解码失败。这一下学到了上限就回 true（调用方用矮一档重放这一条）。 */
-        h264Failed: function (h) {
-            if (capH || tallOk || !(h > CAP)) { return false; }
+        /* 一条 w x h 的 H.264 流解码失败（高过 1088，或宽过 1920）。这一下学到了上限就回 true（调用方用矮一档重放这一条）。 */
+        h264Failed: function (h, w) {
+            if (capH || tallOk || !(h > CAP || w > CAP_W)) { return false; }
             capH = CAP;
             try { localStorage.setItem(CAP_KEY, JSON.stringify({h: CAP, at: Date.now()})); } catch (e) {}
             return true;

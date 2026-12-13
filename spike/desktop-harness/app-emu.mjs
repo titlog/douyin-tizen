@@ -39,8 +39,14 @@ if (process.env.HANG) await page.route(new RegExp(process.env.HANG), r => {
   hung++;
 });
 // BLOCK=<正则> BLOCK_MS=n：开头 n 毫秒里匹配的请求一律断掉（模拟开机时没网 / 连不上抖音：框落在 Chrome 的断网页上，2026-12-09）。
-const blockUntil = Date.now() + (+process.env.BLOCK_MS || 0);
-if (process.env.BLOCK) await page.route(new RegExp(process.env.BLOCK), r => Date.now() < blockUntil ? r.abort('internetdisconnected') : r.continue());
+// BLOCK_FROM=m：从第 m 毫秒起断 n 毫秒（看着看着连不上，2026-12-13）；BLOCK_HANG=1：断的时候不回（吊住），不是当场失败。
+const blockFrom = Date.now() + (+process.env.BLOCK_FROM || 0), blockUntil = blockFrom + (+process.env.BLOCK_MS || 0);
+if (process.env.BLOCK) await page.route(new RegExp(process.env.BLOCK), r => {
+  const now = Date.now();
+  if (now < blockFrom || now >= blockUntil) return r.continue();
+  if (process.env.BLOCK_HANG) { setTimeout(() => r.abort('timedout').catch(() => {}), blockUntil - now); return; }
+  return r.abort('internetdisconnected');
+});
 // SELFTEST=author 之类：改写 config.js，桌面上先把自测本身走一遍（判据写错了在这里就能看出来）。
 if (process.env.SELFTEST) await page.route(/localhost:8766\/js\/config\.js/, async r => { const res = await r.fetch(); r.fulfill({response: res, body: (await res.text()).replace(/var SELFTEST = [^;]+;/, 'var SELFTEST = ' + process.env.SELFTEST + ';')}); });
 await page.goto(process.env.APP_URL || 'http://localhost:8766/index.html');

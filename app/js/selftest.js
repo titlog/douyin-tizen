@@ -344,7 +344,7 @@
         }).then(function () {
             /* 标签顺序：直播 · 精选 · 关注 · 推荐 · 我。预期跟着登录态走：已登录时「关注」能播、「我」是
              * 观看历史那些（焦点在顶上那一排，左键回推荐）；未登录时两个都出二维码。 */
-            var recId = st().id, recT = st().t;
+            var recId = st().id, recT = st().t, recDur = st().dur;
             var logged = Account.loggedIn();
             viaTabs(KEY.RIGHT);                      // 推荐 → 我
             return (logged ? wait(1500).then(function () { return 0; }) : waitQr(20000)).then(function (ms) {
@@ -358,8 +358,11 @@
                 key(KEY.LEFT);                       // 回推荐：管线只是暂停着（Player.stop），该是原地接着放
                 return waitShown("", 15000).then(function (ms) {
                     var s1 = st();
-                    check("从「我」回到推荐接着放", ms >= 0 && s1.id === recId && s1.t >= recT - 1,
-                          "出画面 " + ms + "ms，同一条=" + (s1.id === recId) + "，离开时 " + recT.toFixed(1) + "s，现在 " + s1.t.toFixed(1) + "s");
+                    /* 离结尾不到 3 秒的从头放（mse.js 的 show，按设计）：2026-12-13 桌面上一条 7 秒的片子 5.0 秒离开，回来从 0 放，被判成失败 */
+                    var nearEnd = recDur > 0 && recT >= recDur - 3;
+                    check("从「我」回到推荐接着放", ms >= 0 && s1.id === recId && (nearEnd ? s1.t < 3 : s1.t >= recT - 1),
+                          "出画面 " + ms + "ms，同一条=" + (s1.id === recId) + "，离开时 " + recT.toFixed(1) + "s" + (nearEnd ? "（离结尾不到 3 秒，该从头放）" : "") +
+                          "，现在 " + s1.t.toFixed(1) + "s");
                     return wait(1500);
                 });
             }).then(function () {
@@ -1220,7 +1223,9 @@
 
     /* --tall（2026-10-27）：Tizen 5.5–6.5 的 H.264 解码器放不了高过 1088 的画面，一台 Tizen 6.5 推荐里的竖屏片一条都没放出来。
      * 参考机放得了，所以假装：从没放成过高的（Feed.stTall("learn")），高过 1088 的 H.264 一到画面就当它解码失败（Player.stFailTall）。
-     * 刷到竖屏片：要学到上限、同一条矮一档放起来；再刷到一条竖屏片：直接要矮一档、放得起来。跑完回到存着的状态。 */
+     * 刷到竖屏片：要学到上限、同一条矮一档放起来；再刷到一条竖屏片：直接要矮一档、放得起来。跑完回到存着的状态。
+     * 第 3 步（2026-12-13）：1080p 那档宽过 1920 的 H.264 横屏片假装卡在第一帧（Player.stFailTall 直接停元素）→ 看门狗要学到上限、
+     * 这一条矮一档放起来，不当「放不了」跳过。推荐里比 16:9 宽的不多，往下刷 20 条没碰到就记一行跳过、不算失败。 */
     function tallRun() {
         Log.report("SELFTEST", "开始 --tall");
         function nextPortrait(tries) {
@@ -1256,6 +1261,36 @@
                 });
             });
         }
+        function nextWide(tries) {
+            var before = st().id;
+            key(KEY.DOWN);
+            return waitShown(before, 15000).then(function () {
+                var it = window.__app.current() || {};
+                if (!it.live && it.h && it.w * Math.min(1080, it.h) / it.h > 1920) { return it; }    // 1080p 那档宽过 1920
+                return tries > 1 ? nextWide(tries - 1) : null;
+            });
+        }
+        function wideStep() {
+            Feed.stTall("learn");          // 前两步学到的上限作废：这一步要从宽片学
+            return nextWide(20).then(function (it) {
+                if (!it) { Log.report("SELFTEST", "跳过 宽片卡在第一帧 | 往下刷了 20 条没碰到比 16:9 宽的横屏片"); return; }
+                var t0 = Date.now();
+                function poll() {
+                    var s = st();
+                    if (s.id === it.id && s.shown && s.vw > 0 && s.vw <= 1920 && Feed.h264Cap()) { return Promise.resolve(Date.now() - t0); }
+                    if (s.id !== it.id || Date.now() - t0 > 40000) { return Promise.resolve(-1); }
+                    return wait(250).then(poll);
+                }
+                return poll().then(function (ms) {
+                    return advance(3000).then(function (adv) {
+                        var s = st();
+                        check("宽片卡在第一帧 → 学到上限、这一条矮一档放起来", ms >= 0 && adv > 2 && s.id === it.id,
+                              "条目 " + it.w + "x" + it.h + "，档=" + Feed.ratioOf(it) + "，流 " + s.vw + "x" + s.vh + "（" + s.engine + "），等了 " + ms +
+                              "ms，3 秒前进 " + adv.toFixed(1) + "s，上限=" + (Feed.h264Cap() || "无") + (s.id !== it.id ? "，换了一条（被当成放不了跳过了）" : ""));
+                    });
+                });
+            });
+        }
         return waitShown("", 40000).then(function (ms) {
             if (ms < 0) { throw new Error("启动就没出画面"); }
             Feed.stTall("learn");
@@ -1263,6 +1298,8 @@
             return portraitStep("竖屏片解码失败 → 学到上限、这一条矮一档放起来", true);
         }).then(function () {
             return portraitStep("下一条竖屏片直接要矮一档", false);
+        }).then(function () {
+            return wideStep();
         }).then(function () {
             Player.stFailTall(false);
             Feed.stTall(false);
@@ -1388,7 +1425,54 @@
         }).then(null, function (e) { Log.report("SELFTEST", "中止：" + e.message); });
     }
 
-    var MODES = {wakeupdate: wakeRun, livecodec: liveCodecRun, tall: tallRun, abseek: abSeek, soak: soak, qr: qrOnly, diag: diagRun, ab: ab, seek: seekRun, author: authorOnly, grid: gridRun, cold: coldRun, probe: probeRun, me: meRun, mix: mixRun, like: likeRun};
+    /* --uifid（2026-12-13）：Tizen 5.5 上作品列表次次 403 Uifid Not Found（签名 SDK 不加 uifid，UIFID_TEMP 却在框里）。参考机的 SDK 会加，所以装：
+     * 把签名桥框里的 document.cookie 换成看不见 UIFID_TEMP 的（SDK 拿不到它，和 5.5 一样不加 uifid，也不加它后面那个签名），再问当前这条作者的作品列表：
+     *   1. 不自己带（Bridge.stUifid("off")）：要被拦成 Uifid Not Found —— 装得像 5.5（桌面测试台上就是这样，spike/desktop-harness/uifid-probe.mjs）；
+     *   2. 照常：要学到「自己带」、签名前带上 uifid，放行、有作品。
+     * 跑完换回框的 cookie、忘掉学到的（参考机本来不用带）。证明的是「签名前带上就放行」，不是 5.5 的 SDK 那一层签名起得来 —— 那个只有 5.5 的日志能答。 */
+    function uifidRun() {
+        Log.report("SELFTEST", "开始 --uifid");
+        var d = null;
+        function restore() {
+            try { if (d) { delete d.cookie; } } catch (e) {}
+            Bridge.stUifid("");
+            Bridge.stUifid("forget");
+        }
+        function ask() {
+            var it = window.__app.current() || {};
+            return Bridge.get("/aweme/v1/web/aweme/post/", {
+                sec_user_id: it.secUid || "", max_cursor: "0", locate_query: "false", show_live_replay_strategy: "1", need_time_list: "1",
+                time_list_query: "0", whale_cut_token: "", cut_version: "1", count: "18", publish_video_strategy_type: "2"
+            }).then(function (j) { return {ok: true, n: (j.aweme_list || []).length, code: j.status_code}; }, function (e) { return {ok: false, why: e.message}; });
+        }
+        return waitShown("", 40000).then(function () { return wait(3000); }).then(function () {
+            var f = document.querySelector("iframe.bridge"), win = f && f.contentWindow;
+            d = win.document;
+            var desc = Object.getOwnPropertyDescriptor(win.Document.prototype, "cookie");
+            if (!desc || !/(^|; )UIFID_TEMP=/.test(desc.get.call(d))) { d = null; throw new Error("签名桥框里没有 UIFID_TEMP，装不了 5.5"); }
+            Object.defineProperty(d, "cookie", {configurable: true,
+                get: function () { return desc.get.call(d).split("; ").filter(function (c) { return c.indexOf("UIFID_TEMP=") !== 0; }).join("; "); },
+                set: function (v) { desc.set.call(d, v); }});
+            Bridge.stUifid("forget");
+            Bridge.stUifid("off");
+            return ask();
+        }).then(function (r) {
+            check("装成 5.5（签名 SDK 看不见 UIFID_TEMP）、不自己带：作品列表被拦成 Uifid Not Found", !r.ok && /Uifid Not Found/.test(r.why),
+                  r.ok ? "放行了（" + r.n + " 条）—— 没装像，下一步不说明问题" : r.why);
+            Bridge.stUifid("");
+            return wait(3000).then(ask);
+        }).then(function (r) {
+            check("学到自己带、签名前带上 uifid：作品列表放行", r.ok && r.n > 0 && Bridge.uifidLearnt(),
+                  (r.ok ? "status_code=" + r.code + "，" + r.n + " 条" : r.why) + "，学到了=" + Bridge.uifidLearnt());
+            restore();
+            Log.report("SELFTEST", fails ? "结束，" + fails + "/" + steps + " 步失败" : "结束，全部通过（" + steps + " 步）");
+        }, function (e) {
+            restore();
+            Log.report("SELFTEST", "中止：" + e.message + "（" + fails + "/" + steps + " 步失败）");
+        });
+    }
+
+    var MODES = {uifid: uifidRun, wakeupdate: wakeRun, livecodec: liveCodecRun, tall: tallRun, abseek: abSeek, soak: soak, qr: qrOnly, diag: diagRun, ab: ab, seek: seekRun, author: authorOnly, grid: gridRun, cold: coldRun, probe: probeRun, me: meRun, mix: mixRun, like: likeRun};
     if (SELFTEST === "mse" || SELFTEST === "splice" || SELFTEST === "livemse") { return; }   // js/msespike.js 自己跑
     window.addEventListener("load", function () { setTimeout(MODES[SELFTEST] || run, 500); });
 })();
