@@ -235,6 +235,27 @@ var Update = (function () {
         return true;
     }
 
+    /* 更新源通不通（2026-12-20）：连不上抖音一分钟之后，app.js 的 waitForDouyin 拿它分开「整台电视断网」和「能上网、只是连不上抖音」
+     * （被拦的地区：4rgfpdy4 伊朗、bzajhcy8 俄罗斯那会儿）。按顺序问 manifest 地址（带个参数绕开 HTTP 缓存），答了任何状态码就算通，
+     * cb(主机)；都不答 cb("")。每个 4 秒。只是一个 GET，不下载、不改任何状态。 */
+    function reachable(cb) {
+        var urls = manifestUrls(), i = 0;
+        function next() {
+            if (i >= urls.length) { cb(""); return; }
+            var u = urls[i++], x = new XMLHttpRequest(), settled = false;
+            function fail() { if (!settled) { settled = true; next(); } }
+            x.onload = function () { if (settled) { return; } if (!x.status) { fail(); return; } settled = true; cb(host(u)); };
+            x.onerror = fail;
+            x.ontimeout = fail;
+            try {
+                x.open("GET", u + (u.indexOf("?") < 0 ? "?" : "&") + "online=" + now(), true);
+                x.timeout = 4000;
+                x.send();
+            } catch (e) { fail(); }
+        }
+        next();
+    }
+
     /* 醒来的两路信号（照 bilibili-tizen app.js 的 wokeUp）：页面藏起来又回来（visibilitychange），或者心跳停跳 —— 挂起时定时器
      * 不跑，有的电视挂起不发 visibilitychange。同一次醒来两路都到只算一次；不到一分钟的不算（系统浮层、看了一眼别的应用）。 */
     var AWAY_MIN = 60000, BEAT = 30000;
@@ -390,6 +411,7 @@ var Update = (function () {
         /* 醒来时换上下好的版本（见 RELOAD_AWAY）：fn(离开了多少毫秒)，app.js 在里面决定换不换。_woke 给自测和 update-e2e 假装醒来。 */
         pending: pending,
         applyWhenOnline: applyWhenOnline,
+        reachable: reachable,
         RELOAD_AWAY: RELOAD_AWAY,
         onWake: function (fn) { wakeFns.push(fn); },
         _woke: function (away) { lastWoke = 0; woke(away); },

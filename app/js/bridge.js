@@ -55,6 +55,9 @@ var Bridge = (function () {
     function drop(entry) { var i = inflight.indexOf(entry); if (i >= 0) { inflight.splice(i, 1); } }
     /* Argus 的 403（「Blocked by ArgusSecurityPlugin …」）每次都一样：不是这一次被风控抽中，重试、重建签名桥都没用 —— 不计入连续失败 */
     function argus(e) { return /ArgusSecurityPlugin/.test(String(e && e.message)); }
+    /* 像是「连不上抖音」的失败（签名桥、接口、框的报错文字）。app.js 的 waitForDouyin、grid.js 的列表失败都按它分：连不上的先等网络，
+     * 一分钟还不通才当出事；别的照旧当场说、当场传（2026-12-09 起在 app.js，12-20 网格也要用，挪到这里）。 */
+    var NET_RE = /连接失败|超时|无响应|框没加载上|脚本加载失败|镜像都加载不了/;
 
     function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
     function withTimeout(p, ms, what) {
@@ -114,9 +117,45 @@ var Bridge = (function () {
         }), 10000, "脚本 " + src.split("/").pop());
     }
 
+    /* 框里没有 globalThis 就补上（2026-12-20）。Chrome 71 才有它；Tizen 5.5 是 Chromium 69、5.0 是 63。secsdk 的 runtime_bundler_34_v2.js
+     * （@byted/secsdk-strategy v1.0.42，四个 UMD 模块拼成）第 3 个模块顶层有一句字节码 VM 的调用，实参对象里直接写着 `2:globalThis`
+     * （别的几项都用 getter / typeof 护着）：没有它就抛 ReferenceError，整个脚本停在那儿。给作品列表、选集加 uifid、timestamp、
+     * x-secsdk-web-signature 的那段（"webSign" 策略、改写 XHR / fetch 的钩子）全在它后面，一行都不执行 —— 5.5 上的 SDK「不加 uifid」、
+     * 1.4.16 自己带上 uifid 之后又成了 403 Signature Not Found（2026-12-19 突尼斯那台 avvvfaky），都是这一件事。
+     * 桌面测试台把框里的 globalThis 删掉（spike/desktop-harness/uifid-probe.mjs NOGT=1）：推荐流不带 uifid、作品列表不自己带 → Uifid Not Found、
+     * 自己带 → Signature Not Found，框里 ReferenceError，和 5.5 的日志一模一样；补上之后放行，SDK 照常接上 uifid,timestamp,x-secsdk-web-signature。
+     * 补的是框自己的 window（SDK 里 globalThis 就是指它）。bdms 里带的 core-js 之后也会补一个，可 secsdk 排在最前、早就停了。
+     * gtMode 给自测 --globalthis：在有 globalThis 的引擎上先删掉，"bare" 不补（装成 5.5）、
+     * "poly" 照常补。 */
+    var gtMode = "", gtTold = false;
+    function fixGlobalThis(win) {
+        if (gtMode) { try { delete win.globalThis; } catch (e) {} }
+        if (gtMode === "bare" || typeof win.globalThis !== "undefined") { return; }
+        try { Object.defineProperty(win, "globalThis", {value: win, writable: true, configurable: true}); } catch (e) {}
+        if (typeof win.globalThis === "undefined") { try { win.globalThis = win; } catch (e2) {} }
+        if (!gtTold) {
+            gtTold = true;
+            Log.report("bridge", "框里没有 globalThis（Chrome 71 以前的引擎）：" + (typeof win.globalThis === "undefined" ? "补不上，签名 SDK 会装不全" : "补上了，签名 SDK 才装得全"));
+        }
+    }
+    /* 框里的脚本出错，每个框记前三条（2026-12-20）。SDK 在老引擎上半路抛错，以前日志里一个字都没有：「就绪」照报、请求照发，只是少了参数。
+     * SDK 在别的主机上，浏览器给跨域脚本的错误可能只有「Script error.」、没有文件 —— 有这一行也说明框里有东西没跑完。 */
+    function frameErrors(win) {
+        var n = 0;
+        try {
+            win.addEventListener("error", function (ev) {
+                if (++n > 3) { return; }
+                var f = String(ev && ev.filename || "").split("?")[0].split("/").pop();
+                Log.report("bridge", "框里脚本出错：" + String(ev && ev.message || "?").slice(0, 160) + (f ? " @" + f + ":" + (ev.lineno || 0) + ":" + (ev.colno || 0) : ""));
+            });
+        } catch (e) {}
+    }
+
     function installSdk(win) {
         var tStart = Date.now();
-        var chain = Promise.all(SDKS.map(function (src) { return loadScriptIn(win, src); })).then(function () {
+        frameErrors(win);
+        fixGlobalThis(win);
+        var chain =Promise.all(SDKS.map(function (src) { return loadScriptIn(win, src); })).then(function () {
             marks.sdk = Date.now() - tStart;
         });
         var bdmsConf = {aid: 6383, pageId: 6241, paths: PATHS, boe: false, ddrt: 8.5, ic: 8.5};
@@ -191,7 +230,10 @@ var Bridge = (function () {
             /* 框加载完了不等于在 douyin.com 上：连不上时它落在 Chrome 的断网页（chromewebdata）上，onload 照样来，SDK 照样装得上（它们在别的主机上），
              * 原来就报「就绪」，之后每个接口几百毫秒「连接失败」（2026-12-06 sfj8pmjr、12-09 zzxgjkhv）。这算框没加载上。 */
             var host = frameHost();
-            if (!/(^|\.)douyin\.com$/.test(host)) { throw new Error("框没加载上 www.douyin.com（落在 " + host + "）"); }
+            if (!/(^|\.)douyin\.com$/.test(host)) {
+                var code = netErrorCode(win);
+                throw new Error("框没加载上 www.douyin.com（落在 " + host + (code ? "，" + code : "") + "）");
+            }
             return installSdk(win);
         }).then(function (how) {
             Log.report("bridge", "就绪 " + (Date.now() - t0) + "ms（框 " + marks.frame + " ttwid " + marks.ttwid +
@@ -204,6 +246,22 @@ var Bridge = (function () {
             readyPromise = init().catch(function (e) { readyPromise = null; throw e; });
         }
         return readyPromise;
+    }
+
+    /* 落在 Chrome 断网页（chrome-error://chromewebdata/）上时，那一页自己写着是哪种网络错误（2026-12-20）：伊朗那台 5 秒就落上去
+     * （像被拦），俄罗斯那台先吊 15 秒才落上去（像超时），日志里分不出 DNS、连接被重置还是超时。错误页把它放在 loadTimeData 里，
+     * 正文（含内联脚本）里也有；读不到就是空串。 */
+    function netErrorCode(win) {
+        try {
+            var d = win.loadTimeData && win.loadTimeData.data_;
+            if (d && /^(net::)?ERR_[A-Z0-9_]+$/.test(String(d.errorCode || ""))) { return String(d.errorCode).replace(/^net::/, ""); }
+        } catch (e) {}
+        try {
+            var el = win.document && (win.document.body || win.document.documentElement);
+            var m = el && /\b(ERR_[A-Z0-9_]{3,})\b/.exec(el.textContent || "");
+            if (m) { return m[1]; }
+        } catch (e) {}
+        return "";
     }
 
     /* 框实际在哪个主机上。接口请求是在框里按相对路径发的，框要是被重定向走了，请求就发到了别处。2026-10-22 一台别人的电视：
@@ -227,21 +285,29 @@ var Bridge = (function () {
     /* Argus 拦下时，签名 SDK 实际给这个请求加了哪些参数、框里 UIFID_TEMP 在不在、和加上的 uifid 是不是同一个（只说是不是，不报值）。
      * 分得开「SDK 在这个引擎上没加 uifid」和「加了、服务器还是不认」：2026-10-28 一台 Tizen 5.0 上 UIFID_TEMP 就在 jar 里，
      * 作者主页、选集照样 403 Uifid Not Found */
-    function signedWith(x) {
-        var added = [], uifid = null, cookie = null;
+    /* SDK 往地址里加了哪些参数：最终地址里**不是我们放的**那些（按出现的顺序；我们放过的同名参数又出现一次也算它加的），只要名字。
+     * 原来只认一张白名单（a_bogus、msToken、uifid、verifyFp、fp），SDK 最后一层接在 a_bogus 后面的 timestamp、x-secsdk-web-signature
+     * 加没加，日志里看不出来 —— 2026-12-19 那份 5.5 的日志只能靠服务器回的「Signature Not Found」去猜（2026-12-20 改）。 */
+    function addedParams(x) {
+        var ours = x.__dyOurs || {}, used = {}, added = [], uifid = null;
         try {
             (String(x.responseURL || "").split("?")[1] || "").split("&").forEach(function (kv) {
+                if (!kv) { return; }
                 var k = decodeURIComponent(kv.split("=")[0]);
-                if (/^(a_bogus|X-Bogus|msToken|uifid|verifyFp|fp)$/.test(k)) {
-                    added.push(k);
-                    if (k === "uifid") { uifid = decodeURIComponent(kv.slice(k.length + 1)); }
-                }
+                if (k === "uifid" && uifid === null) { uifid = decodeURIComponent(kv.slice(k.length + 1)); }
+                if (ours.hasOwnProperty(k) && !used[k]) { used[k] = true; return; }
+                added.push(k);
             });
         } catch (e) {}
-        cookie = frame ? uifidCookie(frame.contentWindow) || null : null;
-        return "加上的参数[" + (added.join(",") || "无") + "] UIFID_TEMP " + (cookie === null ? "不在" : "在") +
+        return {added: added, uifid: uifid};
+    }
+    function signedWith(x) {
+        var a = addedParams(x), uifid = a.uifid;
+        var cookie = frame ? uifidCookie(frame.contentWindow) || null : null;
+        return "加上的参数[" + (a.added.join(",") || "无") + "] UIFID_TEMP " + (cookie === null ? "不在" : "在") +
                (uifid !== null && cookie !== null ? "，和 uifid " + (uifid === cookie ? "一样" : "不一样") : "") + (x.__dyPre ? "，uifid 是自己带的（签名前）" : "");
     }
+    var lastX = null;         // 最近一个回来的请求（自测 --globalthis 读它加了哪些参数）
     /* 作品列表、选集自己带 uifid（2026-12-13）。诊断日志：Tizen 5.5（Chromium 69）上签名 SDK 不加 uifid（[verifyFp,fp,(msToken,)a_bogus]，
      * 403 Uifid Not Found），UIFID_TEMP 却在框里；Tizen 6.5 上 SDK 加了、放行。桌面测试台对着真服务器（spike/desktop-harness/uifid-probe.mjs）：
      * SDK 最后一层在 a_bogus 后面接 `uifid,timestamp,x-secsdk-web-signature`，这个签名连 uifid 一起签 —— 所以在 SDK 底下改地址都不行
@@ -249,8 +315,10 @@ var Bridge = (function () {
      * （装成 5.5：SDK 不加 uifid，也不加 timestamp 和那个签名，Uifid Not Found），再由我们在**签名之前**把 uifid=UIFID_TEMP 放进参数里：
      * SDK 照样加上 timestamp 和签名，放行（18 条）；桌面照常的环境里先带上也放行，SDK 不重复加。
      * 做法：作品列表、选集被拦成 Uifid Not Found、框里又有 UIFID_TEMP 时，学到「这台电视要自己带」（记 30 天），当场带上再发一次；之后都带。
-     * 5.5 上这样够不够没在电视上试过：5.5 上 SDK 偶尔自己加了 uifid（加在最前面）照样被拦成 Signature Not Found，可能那一层签名在 5.5 上也起不来。
-     * 「被 Argus 拦下 / 放行了」那行带「自己带了 uifid」，下一份日志就分得开。 */
+     * 「被 Argus 拦下 / 放行了」那行带「自己带了 uifid」，下一份日志就分得开。
+     * **5.5 上不够（2026-12-19，avvvfaky）**：学到了、带上了，服务器回 Signature Not Found —— 5.5 上那一层根本没跑（见 fixGlobalThis：secsdk
+     * 在 Chromium 69 上半路抛错），「藏 UIFID_TEMP」只是碰巧装出了同一个样子。补上 globalThis 之后 SDK 自己会加；这里留着不碍事（桌面上先带上
+     * 也放行、SDK 不重复加），已经学到的电视 30 天后自己忘掉。 */
     var UIFID_PATHS = /\/aweme\/v\d\/web\/(aweme\/post|mix\/aweme)\//;
     var UIFID_KEY = "dy.uifidpre", UIFID_DAYS = 30;
     var uifidMode = "";       // 自测 / 测试台：""（学到了才带）、"pre"（总是带）、"off"（从不带）
@@ -298,11 +366,13 @@ var Bridge = (function () {
                 if (pre) { all.uifid = pre; }
                 var x = new win.XMLHttpRequest();
                 if (pre) { x.__dyPre = true; }
+                x.__dyOurs = all;
                 x.open(method, path + "?" + qs(all));
                 x.timeout = 12000;
                 if (method === "POST") { x.setRequestHeader("content-type", "application/x-www-form-urlencoded"); }
                 x.onload = function () {
                     var t = x.responseText || "";
+                    lastX = x;
                     /* 正文开头一起报：作品列表在签名不对时回 403「Blocked by ArgusSecurityPlugin Sign Invalid」。 */
                     if (x.status !== 200) {
                         if (/ArgusSecurityPlugin/.test(t)) { Log.report("bridge", "被 Argus 拦下（" + path.replace(/^\/aweme\/v\d\/web\//, "") + "）：" + signedWith(x)); }
@@ -382,6 +452,11 @@ var Bridge = (function () {
             uifidMode = mode || "";
         },
         uifidLearnt: function () { return uifidPre; },
+        /* 自测 --globalthis：框里的 globalThis 先删掉再装 SDK（""：不动；"bare"：删了不补，装成 Tizen 5.5；"poly"：删了照常补）。下一次建框生效。 */
+        stGlobalThis: function (mode) { gtMode = mode || ""; },
+        /* 最近一个回来的请求，SDK 往地址里加了哪些参数（名字）。 */
+        lastAdded: function () { return lastX ? addedParams(lastX).added : []; },
+        NET_RE: NET_RE,
         /* 框（www.douyin.com 源）里脚本看得见的 cookie 的名字 —— 只要名字，不碰值。 */
         cookieNames: function () {
             try {

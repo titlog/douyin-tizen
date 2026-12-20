@@ -40,16 +40,22 @@ if (process.env.HANG) await page.route(new RegExp(process.env.HANG), r => {
 });
 // BLOCK=<正则> BLOCK_MS=n：开头 n 毫秒里匹配的请求一律断掉（模拟开机时没网 / 连不上抖音：框落在 Chrome 的断网页上，2026-12-09）。
 // BLOCK_FROM=m：从第 m 毫秒起断 n 毫秒（看着看着连不上，2026-12-13）；BLOCK_HANG=1：断的时候不回（吊住），不是当场失败。
+// BLOCK_ERR=timedout 之类：当场失败时用哪种网络错误（默认 internetdisconnected；timedout 是 net::ERR_TIMED_OUT，2026-12-20 看 MSE 的 timeout 事件）。
 const blockFrom = Date.now() + (+process.env.BLOCK_FROM || 0), blockUntil = blockFrom + (+process.env.BLOCK_MS || 0);
 if (process.env.BLOCK) await page.route(new RegExp(process.env.BLOCK), r => {
   const now = Date.now();
   if (now < blockFrom || now >= blockUntil) return r.continue();
   if (process.env.BLOCK_HANG) { setTimeout(() => r.abort('timedout').catch(() => {}), blockUntil - now); return; }
-  return r.abort('internetdisconnected');
+  return r.abort(process.env.BLOCK_ERR || 'internetdisconnected');
 });
+// LS='{"键":"值"}'：页面加载之前先写进 localStorage（2026-12-20：「今天已经传过一份」那条要一份昨天 / 今天的记录）。
+if (process.env.LS) await ctx.addInitScript((ls) => { if (location.host === 'localhost:8766') { for (const k in ls) localStorage.setItem(k, ls[k]); } }, JSON.parse(process.env.LS));
 // SELFTEST=author 之类：改写 config.js，桌面上先把自测本身走一遍（判据写错了在这里就能看出来）。
 if (process.env.SELFTEST) await page.route(/localhost:8766\/js\/config\.js/, async r => { const res = await r.fetch(); r.fulfill({response: res, body: (await res.text()).replace(/var SELFTEST = [^;]+;/, 'var SELFTEST = ' + process.env.SELFTEST + ';')}); });
 await page.goto(process.env.APP_URL || 'http://localhost:8766/index.html');
+// INCIDENTS=1：Diag.incident 换成只打一行「INCIDENT 原因」（2026-12-20）。桌面 UA（推荐流才放行）下 diag.js 一律不传，看不出出没出事；
+// 电视 UA 下推荐流 blocked。这样桌面 UA 也数得清什么时候当了出事。
+if (process.env.INCIDENTS) await page.evaluate(() => { Diag.incident = (r) => { console.log('INCIDENT ' + r); }; });
 for (const step of (process.env.STEPS || '').split(/\s+/).filter(Boolean)) {
   const [op, arg] = step.split(':');
   if (op === 'wait') await page.waitForTimeout(+arg);

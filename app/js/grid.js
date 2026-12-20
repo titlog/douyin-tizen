@@ -141,6 +141,7 @@ var Grid = (function () {
         if (!f || me.loading || !f.hasMore() || limit(me) && f.all().length >= limit(me)) { return; }
         me.loading = true;
         me.err = "";
+        me.net = "";
         draw();
         var t0 = Date.now();
         var k = key(me);
@@ -153,11 +154,27 @@ var Grid = (function () {
             me.loading = false;
             if (cur !== me || key(me) !== k) { return; }
             me.err = e.message;
+            me.net = "";
             Log.report("网格", me.kind + (me.tabs ? "·" + k : "") + " 列表取不到（" + (Date.now() - t0) + "ms）：" + e.message);
-            Diag.incident(({author: "作者主页", me: "「我」", mix: "选集", jingxuan: "精选"}[me.kind] || me.kind) + (me.tabs ? "·" + me.tabs[me.tab].name : "") + "列表加载失败：" + e.message);
+            var what = ({author: "作者主页", me: "「我」", mix: "选集", jingxuan: "精选"}[me.kind] || me.kind) + (me.tabs ? "·" + me.tabs[me.tab].name : "");
+            /* 连不上抖音（Bridge.NET_RE）：不当场当出事，交给 app.js 等网络（waitForDouyin：一分钟还不通才传），底下那行说在等；通了、这一页还在、
+             * 还是这个错，就自己再取（2026-12-20，4rgfpdy4：伊朗一台 Tizen 9 推荐已经在等网络，观众切到精选，精选三次失败当场传了一份，
+             * 屏幕上是原文「加载失败（框没加载上 …），按确认键重试」）。Argus 的 403 和别的照旧说、照旧传。 */
+            if (onNet && Bridge.NET_RE.test(e.message)) {
+                me.net = onNet(what + "列表取不到：" + e.message, function () {
+                    if (cur !== me || key(me) !== k || !me.err || !me.net) { return false; }
+                    me.err = "";
+                    me.net = "";
+                    more();
+                    return true;
+                }) || "连不上抖音，网络通了会自己重试";
+            } else {
+                Diag.incident(what + "列表加载失败：" + e.message);
+            }
             draw();
         });
     }
+    var onNet = null;         // app.js 给的：fn(原因, 通了以后再取) → 底下那行写什么
 
     /* 把还没画的条目补成卡片（放这一页的视频时往下刷也会取新页），再写底下那行字。 */
     function draw() {
@@ -201,6 +218,7 @@ var Grid = (function () {
         if (!f) { msg = me.empty ? me.empty(key(me), null) : ""; }
         else if (me.loading) { msg = "正在加载…"; }
         /* Argus 的 403 原文（「HTTP 403 Blocked by ArgusSecurityPlugin Uifid Not Found」）对观众没用：说是抖音那边没放行 */
+        else if (me.err && me.net) { msg = me.net; }
         else if (me.err) {
             var why = /ArgusSecurityPlugin/.test(me.err) ? "抖音的安全检查没放行" : me.err;
             msg = (n ? "后面的加载失败（" + why + "），往下翻重试" : "加载失败（" + why + "），按确认键重试");
@@ -461,7 +479,11 @@ var Grid = (function () {
         },
         move: move,
         /* 网格空着（加载失败）时确认键重试。 */
-        retry: function () { if (cur && !cur.cards.length) { cur.err = ""; more(); } },
+        retry: function () { if (cur && !cur.cards.length) { cur.err = ""; cur.net = ""; more(); } },
+        /* 列表连不上抖音时怎么办（app.js 的 waitForDouyin）：fn(原因, 通了以后再取的函数) 回底下那行写什么。 */
+        onNet: function (fn) { onNet = fn; },
+        /* 正在等网络的这一页，底下那行换一句（等了一分钟、知道这台电视能上网、只是连不上抖音）。 */
+        netSay: function (msg) { if (cur && cur.err && cur.net) { cur.net = msg; draw(); } },
         feed: function () { return cur ? feedOf(cur) : null; },
         zone: function () { return cur ? cur.zone : ""; },
         tabKey: function () { return cur ? key(cur) : ""; },

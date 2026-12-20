@@ -15,6 +15,7 @@ for a in "$@"; do
     --soak) SELFTEST='"soak"' ;;
     --qr) SELFTEST='"qr"' ;;
     --uifid) SELFTEST='"uifid"' ;;    # 装成 Tizen 5.5（签名 SDK 看不见 UIFID_TEMP）：作品列表被拦成 Uifid Not Found → 学到自己带、签名前带上 uifid 放行（2 步，20 秒）
+    --globalthis) SELFTEST='"globalthis"' ;;  # 框里删掉 globalThis（Tizen 5.5 没有它）：不补 → Uifid Not Found / 自己带 uifid → Signature Not Found；补上 → 放行、SDK 自己加签名（3 步，约 40 秒）
     --author) SELFTEST='"author"' ;;  # 暂停 → 选中作者 → 作者主页 → 放 TA 的作品 → 返回两次（约 1 分钟）
     --grid) SELFTEST='"grid"' ;;      # 作者主页网格上下翻，同一轮轮换三种做法比掉帧（约 2 分钟）
     --cold) SELFTEST='"cold"' ;;      # 作者主页里挑一年以前的视频挨个点开，量冷存储多慢（约 5 分钟）

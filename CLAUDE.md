@@ -118,7 +118,8 @@ iframe 推荐流 第2次 status=200 len=188913 items=2 … | 加上的参数=a_b
 **最低 Tizen 5.5**（`config.xml` 的 `required_version`，1.4.9 起；9-29 起一直是 6.0，没记过理由）：诊断日志里一台 Tizen 5.5（GJVQ-AQWS，
 装的 1.4.6，怎么装上的不知道）推荐照常刷、出画面两三百毫秒；Apps2Samsung 按这个数拦安装（issue #1：Tizen 3.0 的 Q8C 被它拦下）。**再往下不放**：
 `player.js` 等用了 `async/await`（Chromium 55 起），而框里抖音自己的签名 SDK 也要电视的引擎跑得动 —— Tizen 5.0（Chromium 63）上一台别人改的
-源码构建推荐能刷、作者主页和选集次次 403（见「作者主页」），3.0、4.0 没有任何样本。
+源码构建推荐能刷、作者主页和选集次次 403（见「作者主页」），3.0、4.0 没有任何样本。5.5 / 5.0 的那几次 403 是 secsdk 引用了 Chrome 71 才有的
+`globalThis`，`bridge.js` 在框里补上它（2026-12-20，见「作者主页」）—— **签名 SDK 在老引擎上坏掉，先看「框里脚本出错」那一行**。
 
 顶部五个标签：直播 · 精选 · 关注 · 推荐 · 我（直播在精选左边，用户 10-22 要求），默认进推荐。直播、关注、推荐上下刷，各记各的位置，切回来接着看；精选是 16:9 三列
 网格、挑着看（2026-10-22 用户要求，见「精选、直播」）。
@@ -181,9 +182,10 @@ node tools/update-e2e.mjs                # 自动更新在桌面 Chrome 里带�
 zsh tools/deploy.sh --tall               # 假装电视的 H.264 解不了高过 1088 的画面：竖屏片学到上限、矮一档放起来；宽过 1920 的横屏片卡在第一帧也学到（3 步，约 2 分钟；推荐里 20 条没刷到宽片就记一行跳过），见「老电视的竖屏片」
 node tools/h264cap-verify.mjs            # 横屏宽不过 1920、宽片卡在第一帧学到上限的离线验证（deploy、release 都卡着它）
 zsh tools/deploy.sh --uifid              # 装成 Tizen 5.5（签名 SDK 看不见 UIFID_TEMP）：作品列表被拦成 Uifid Not Found → 学到自己带、签名前带上 uifid 放行（2 步，20 秒），见「作者主页」
+zsh tools/deploy.sh --globalthis         # 框里删掉 globalThis（Tizen 5.5 没有它）：不补 → Uifid Not Found，自己带 uifid → Signature Not Found，补上 → 放行、SDK 自己加了 timestamp 和签名（3 步，约 40 秒），见「作者主页」
 zsh tools/deploy.sh --livecodec          # 假装问询说高的 H.265 不行 / H.265 解码失败 / 什么都解不了：直播挑档、降档、停下来说解不了（4 步，约 2 分钟），见「直播的 H.265」
 node tools/live-verify.mjs               # 直播挑档、降档、mpegts 出错时不当场拆的离线验证（deploy、release 都卡着它）
-node tools/bridge-verify.mjs             # 签名桥离线验证：重建时在途的请求、Argus 的 403、放行时加了哪些参数、Uifid Not Found 学到自己带 uifid（deploy、release 都卡着它）
+node tools/bridge-verify.mjs             # 签名桥离线验证：重建时在途的请求、Argus 的 403、放行时加了哪些参数、Uifid Not Found 学到自己带 uifid、框里补 globalThis、框里脚本出错、断网页的 ERR_（deploy、release 都卡着它）
 zsh tools/deploy.sh --diag               # 诊断日志：「我」里手动传、关掉再开、造一次出事自动传（6 步，1 分钟）；先开 node ../bilibili-tizen/tools/diag-local.mjs
 DOUYIN_UPDATE_MANIFEST=… zsh tools/deploy.sh --wakeupdate   # 醒来时换上下好的版本：查到测试版本后用 tizen run 开别的应用一分多钟再开回来，应当重新加载（2 步）
 node tools/diag-verify.mjs               # 诊断日志离线验证：去隐私、什么时候传、源码里没包起来的作者名和文案（deploy、release 都卡着它）
@@ -598,6 +600,25 @@ TA 的最后一个作品自己放完就停住（不停的话 MSE 播放头停在
   被拦 / 放行那行带「uifid 是自己带的（签名前）」。`bridge-verify` 加了这几条；`--uifid` 在参考机上装成 5.5 走一遍（桌面 2 步全过）。
   **5.5 上够不够不知道**：5.5 上 SDK 偶尔自己加了 uifid 照样 `Signature Not Found`，说明那一层签名在 5.5 上可能也起不来；下一份 5.5 的日志看
   「自己带的」那行是放行还是 `Signature Not Found`。
+  **不够；真正的原因是框里没有 `globalThis`（2026-12-20）**。avvvfaky（突尼斯那台 Tizen 5.5，12-19）：学到了、带上 uifid 重发，
+  `被 Argus 拦下（aweme/post/）：加上的参数[uifid,verifyFp,fp,msToken,a_bogus] …，uifid 是自己带的（签名前）` → `Signature Not Found`。
+  读 secsdk 的源码（`runtime_bundler_34_v2.js`，`@byted/secsdk-strategy v1.0.42`，四个 UMD 模块拼成，按 ES5 解析得了）：第 3 个模块顶层一句字节码 VM 的调用，
+  实参对象里直接写着 `2:globalThis`（别的项都用 getter / `typeof` 护着）。**Chrome 71 才有 `globalThis`**，5.5 是 Chromium 69、5.0 是 63：这里抛
+  ReferenceError，整个脚本停住 —— 加 uifid / timestamp / x-secsdk-web-signature 的 `"webSign"` 策略和改写 XHR、fetch 的钩子全在它后面。glue、webmssdk、
+  bdms 里的 `globalThis` 都有 `typeof` 护着（bdms 里的 core-js 之后还会自己补一个，太晚了）。
+  **桌面上分得开**（`NOGT=1 MODES='off,pre,' node spike/desktop-harness/uifid-probe.mjs`：框的文档一建好就删掉 `globalThis`，cookie 不动）：改之前的代码 ——
+  框里 `ReferenceError: globalThis is not defined @runtime_bundler_34_v2.js:19:124308`，推荐流 `[verifyFp,fp,a_bogus]` 没有 uifid，作品列表 off →
+  `Uifid Not Found`，pre → `Signature Not Found`（`[uifid,verifyFp,fp,msToken,a_bogus]`，a_bogus 后面什么都没有），照常 → 学到、重发、`Signature Not Found`
+  —— 和 5.5 的日志一字不差。对照（不删）三种都放行（21 条）。所以「藏 UIFID_TEMP」那个装法只是碰巧装出了同一个表面现象。
+  **修法**（`bridge.js` 的 `fixGlobalThis`）：装 SDK 之前框里没有 `globalThis` 就补成框自己的 window，一次运行说一行
+  `bridge: 框里没有 globalThis（Chrome 71 以前的引擎）：补上了，签名 SDK 才装得全`。同样删掉再跑：作品列表 off / pre / 照常都放行，SDK 自己加了
+  `[verifyFp,fp,a_bogus,uifid,timestamp,x-secsdk-web-signature]`；不删的对照照旧放行、不说那一行。`wantUifid` 留着（先带上也放行），学到的 30 天后自己忘。
+  顺带：「加上的参数」改成列**我们没放的**那些（原来是白名单，timestamp、x-secsdk-web-signature 看不见）；框里的脚本错误每个框记前三条
+  （`bridge: 框里脚本出错：… @文件:行:列`；SDK 在别的主机上，电视上可能只有 `Script error.`）；Argus 的 403 不再在 feed.js 里重试三轮（原来白等 4.5 秒）。
+  测：`bridge-verify` 加了四项（补 globalThis、脚本错误、断网页的 ERR_、加上的参数），拿改之前的 bridge.js 跑第一项就红；桌面测试台
+  `SELFTEST='"globalthis"'` 3 步全过；`zsh tools/deploy.sh --globalthis` 是电视上的同一套（框里先删掉再装：不补 → `Uifid Not Found`、自己带 →
+  `Signature Not Found`、补上 → 放行且 SDK 自己加了签名）。**电视上还没跑过；5.5 上补上之后后面那段还缺不缺别的，要看下一份 5.5 的日志**
+  （「放行了（aweme/post/）」那行、有没有「框里脚本出错」）。经过见 `docs/诊断日志复查-2026-12-20.md`。
 - **重建签名桥时还没回来的请求**：旧框被拿掉，框里的 XHR 一个回调都不来，只能等外面那 15 秒 —— 同一台电视上作者资料 11 次里
   8 次「超时」，每次都在重建之后正好 15 秒。现在重建时当场拒掉，GET 在新框上再发一次，写请求不重发（旧框里那一下可能已经到了服务器）。
   `node tools/bridge-verify.mjs`（假框，deploy、release 卡着）测这两件，改之前的代码在第一项上就是那个 15 秒超时。
@@ -959,7 +980,7 @@ MediaMSEError 是 mpegts 在 appendMediaSegment 里同步发出来的，`failFlv
 - **出事** = `trouble(文字)`（提示 + `Diag.incident`）或直接 `Diag.incident`：连不上抖音（签名桥起不来 —— 启动时起不来要等到**第三次**，
   推荐流自己最多三轮、会接上同一次：2026-10-28 一台 Tizen 9 第一次打开框 15 秒没加载完，推荐流自己重试 8 秒后就好了；11-14 一台埃及的
   Tizen 9 两次「脚本 webmssdk.es5.js 超时」就传了，第三次 1.6 秒就起来、视频照放，那两份上传都是白传的）、一个标签取不到内容 /
-  加载失败、连续五条放不了、扫码之后仍判为未登录、退出登录失败、网格列表 / 评论加载失败、js 错误和没人接的 Promise 异常、
+  加载失败、连续五条放不了、扫码之后仍判为未登录、退出登录失败、网格列表（连不上抖音一类的先等网络，见下）/ 评论加载失败、js 错误和没人接的 Promise 异常、
   更新包被标坏。**新的失败出口用 `trouble()`，不用 `toast()`。** 单独一条放不了、跳下一条不算（太常见）。
 - **连不上抖音先等网络，等满一分钟才算出事**（2026-12-09）：sfj8pmjr（土耳其 Tizen 9）签名桥的框落在 Chrome 的断网页（`chromewebdata`）上，onload 照来、
   SDK 照装（在别的主机上），报了「就绪」；推荐三次「连接失败」4 秒用完重试，停在「这里暂时没有内容」、传了一份，再也不自己试。现在：
@@ -978,6 +999,23 @@ MediaMSEError 是 mpegts 在 appendMediaSegment 里同步发出来的，`failFlv
   桌面测试台（`app-emu.mjs` 加了 `BLOCK_FROM` / `BLOCK_HANG`：从第 m 毫秒起吊住 n 毫秒）：看着看着吊住抖音和 CDN 90 秒 → 第 2 条卡住时进入等待、
   只跳过 2 条，通了 1.1 秒出画面、接着放停下的那条；只吊住视频 CDN（抖音是通的）→ 第 2、第 5 条各问一次都是通的，照旧跳、第 5 条说「连续好几条都放不了」，
   不会一轮轮等下去。**电视上还没跑过。**
+- **网格页也等网络；等满一分钟说清是哪种；同一类一天只传一份**（2026-12-20）。三份日志：
+  - 4rgfpdy4（伊朗，Tizen 9，新装）：启动 5 秒框就落在断网页上（像被拦），推荐照规矩在等；观众切到「精选」，精选三次失败、`grid.js` 当场 `Diag.incident`，
+    启动 25 秒就传了一份，屏幕上是原文「加载失败（框没加载上 …），按确认键重试」，网络回来也不自己再取。现在网格列表（精选、作者主页、「我」、选集）
+    失败是连接一类（`Bridge.NET_RE`，从 app.js 挪到 bridge.js 共用）的，交给 `waitForDouyin`（`Grid.onNet`），底下那行「连不上抖音，网络通了会自己重试」，
+    通了、这一页还在、还是这个错就自己再取（`gridResume`，和视频那边的 `resume` 分开放）；Argus 和别的照旧说、照旧传。
+  - 4rgfpdy4、bzajhcy8（俄罗斯，那会儿诊断日志、更新清单都取得到）：网是通的，「网络通了会自己重试」不对。等满一分钟时再问一次我们的更新源
+    （`Update.reachable`：按顺序问 manifest 地址，答了任何状态码就算通）：通的 → 日志 `网络: 等了一分钟抖音还不通；别的网站（…）是通的：这台电视能上网，只是连不上抖音`，
+    屏幕（空页的那行 / 网格底下那行 / 视频上提示）换成「这台电视能上网，但连不上抖音（连上了会自己重试）」，照旧接着等、通了照旧重试；不通 → `更新源也连不上：像是整个断网`。
+  - 出事照旧等满一分钟才算，**同一类（「能上网，连不上抖音」/「连不上抖音」）一台电视一天只传一份**（`dy.netinc.v1`，按电视上的日期）：被拦的地区每次打开都会等满一分钟，
+    一份份都一样。第二份记一行 `「…」今天已经传过一份，这次不传`。
+  - 框落在断网页上时，那一页自己写着是哪种错误（`loadTimeData` / 正文里的 `ERR_…`），带进原因：`框没加载上 www.douyin.com（落在 chromewebdata，ERR_NAME_NOT_RESOLVED）`。
+  - MSE 取数据的 `timeout` 事件不只在 120 秒到了时来：**Chromium 把网络层的 ERR_TIMED_OUT 也当 timeout 发**（桌面测试台 `BLOCK_ERR=timedout`：当场就来）。
+    bzajhcy8 开机 30 秒内报了两条「120 秒没回完」，不带「超时」，STALL_RE 认不出，正在等网络时没停下等、往下跳了。现在不到 120 秒的说
+    「连接超时（N 秒，收到 …）」（`mse.js`）。签名桥那边的「12 秒无响应」同理会提前来，它本来就在 NET_RE 里。
+  桌面测试台（桌面 UA，`INCIDENTS=1` 把 `Diag.incident` 换成打一行；`app-emu.mjs` 加了 `BLOCK_ERR`、`LS`）：断掉抖音 40 秒、8 秒时切到精选 → 精选底下「连不上抖音，网络通了会自己重试」，
+  没有出事，43 秒通了、自己取回 12 条；断 80 秒 → 60 秒时「能上网」那句、传一份；`LS` 里先放一份今天的 → 「今天已经传过一份」、不传；连更新源一起断 → 「像是整个断网」、传一份；
+  看着看着抖音和 CDN 以 ERR_TIMED_OUT 失败 → 「连接超时（0 秒…）」、第 2 条就停下等，通了接着放停下的那条。**电视上还没跑过。**
 - **上一次是怎么结束的**（2026-12-13，1.4.16）：y3rrw5dv 里一次「新的一次启动」前面既没有「藏起来了」也没有「退出」—— 停在扫码登录页，42 秒后就是下一次启动，
   分不清崩溃、被系统杀掉还是那几行没存下来（这一圈 15 秒才存一次）。`diag.js` 在 localStorage（`dy.run.v1`）放一条小记录：启动时间、在哪（`app.js` 给的
   视图、标签 / 页、扫码页）、最后一次心跳（每 30 秒、每次 `setView`），退出（`Diag.ending("退出")`）、藏起来、为了换新版本重新加载（`update.js`）时写上；

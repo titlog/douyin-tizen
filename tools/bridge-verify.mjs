@@ -7,7 +7,11 @@
  *   - 作品列表放行了也报一次加了哪些参数（每个接口每次运行一次，不报值），和被拦的那行对得上（2026-11-25）；
  *   - 框落在 Chrome 的断网页（chromewebdata）上不算就绪：不装 SDK、ready() 拒掉，网络回来再建一次就好（2026-12-09，sfj8pmjr）；
  *   - 作品列表被拦成 Uifid Not Found、框里有 UIFID_TEMP：学到「自己带」，当场带上 uifid（签名前，在交给框的地址里）再发一次、只一次，
- *     之后作品列表、选集都带，别的接口不带；框里没有 UIFID_TEMP 的不学（2026-12-13）。
+ *     之后作品列表、选集都带，别的接口不带；框里没有 UIFID_TEMP 的不学（2026-12-13）；
+ *   - 框里没有 globalThis（Chromium 69 / Tizen 5.5）：装 SDK 之前补上（指框自己的 window），一次运行说一行；有的不动；
+ *     自测的 "bare" / "poly"（2026-12-20）；
+ *   - 框里的脚本错误记前三条；落在断网页上时把错误页里的 ERR_xxx 带进那句话；「加上的参数」列的是我们没放的那些
+ *     （timestamp、x-secsdk-web-signature 也看得见，我们自己带的 uifid 不算 SDK 加的）（2026-12-20）。
  *
  *   node tools/bridge-verify.mjs
  */
@@ -18,25 +22,34 @@ const src = fs.readFileSync(new URL("../app/js/bridge.js", import.meta.url), "ut
 const logs = [];
 const pending = [];          // XHRs that have not answered, per frame
 let mode = "hang", frameNo = 0, argusBody = "", landOn = "www.douyin.com", injected = 0, jar = "ttwid=1; UIFID_TEMP=abc";
+let hasGT = false, errCode = "";   // 新建的框里本来有没有 globalThis；断网页里写的 ERR_xxx
+const gtAtInject = [];      // 每注入一个 SDK 脚本时，框里的 globalThis 是不是框自己
+const wins = [];
 const opened = [];           // 交给框里 XHR 的地址（签名 SDK 改之前的）
 function makeWin(n) {
   const win = { n, bdms: undefined, _SdkGlueInit() { win.bdms = { init() {} }; } };
   class XHR {
     open(m, url) { this.m = m; this.url = url; opened.push(url);
-      this.responseURL = "https://www.douyin.com" + url + (mode === "argus" ? "&a_bogus=x&msToken=y" : mode === "signed" ? "&a_bogus=x" + (/[?&]uifid=/.test(url) ? "" : "&uifid=abc") + "&verifyFp=v" : ""); }
+      this.responseURL = "https://www.douyin.com" + url + (mode === "argus" ? "&a_bogus=x&msToken=y" : mode === "signed" ? "&a_bogus=x" + (/[?&]uifid=/.test(url) ? "" : "&uifid=abc") + "&verifyFp=v" :
+                          /^secsdk/.test(mode) ? "&verifyFp=v&a_bogus=x" + (/[?&]uifid=/.test(url) ? "" : "&uifid=abc") + "&timestamp=1&x-secsdk-web-signature=s" : ""); }
     setRequestHeader() {}
     send() {
       if (mode === "hang") { pending.push(this); return; }
       setTimeout(() => {
-        if (mode === "argus") { this.status = 403; this.responseText = argusBody; }
+        if (mode === "argus" || mode === "secsdk403") { this.status = 403; this.responseText = argusBody; }
         else { this.status = 200; this.responseText = JSON.stringify({ frame: n }); }
         this.onload();
       }, 5);
     }
   }
   win.XMLHttpRequest = XHR;
-  win.document = { head: { appendChild(s) { injected++; setTimeout(() => s.onload(), 1); } }, createElement() { return {}; }, get cookie() { return jar; } };
+  win.document = { head: { appendChild(s) { injected++; gtAtInject.push(win.globalThis === win); setTimeout(() => s.onload(), 1); } }, createElement() { return {}; }, get cookie() { return jar; } };
   win.location = landOn === "www.douyin.com" ? { href: "https://www.douyin.com/robots.txt", host: "www.douyin.com" } : { href: "chrome-error://" + landOn + "/", host: landOn };
+  if (landOn !== "www.douyin.com" && errCode) { win.loadTimeData = { data_: { errorCode: errCode } }; }
+  if (hasGT) { win.globalThis = win; }
+  win.listeners = {};
+  win.addEventListener = (type, fn) => { (win.listeners[type] = win.listeners[type] || []).push(fn); };
+  wins.push(win);
   win.performance = { getEntriesByType() { return []; } };
   return win;
 }
@@ -142,5 +155,64 @@ await B.get("/aweme/v1/web/aweme/post/", {});
 assert.ok(!/[?&]uifid=/.test(opened[0]), "off: not carried");
 B.stUifid("");
 
-console.log("✓ bridge: rebuild rejects in-flight (GET re-sent, POST not), Argus not counted, Argus line names params, a pass says once what was added, offline page is not ready, Uifid Not Found → carry uifid before signing\n  " +
-  line + "\n  " + passed[0]);
+// 8. No globalThis in the frame (Chromium 69, Tizen 5.5: the secsdk throws on it and never adds uifid/timestamp/signature):
+//    set to the frame's own window before any SDK script goes in, said once per run; a frame that has it is left alone.
+//    The very first frame above had none: it was patched, and every later frame too, with one line.
+const gtLines = () => logs.filter((l) => /框里没有 globalThis/.test(l));
+assert.equal(gtLines().length, 1, "said once per run: " + gtLines().join(" / "));
+assert.equal(gtLines()[0], "bridge: 框里没有 globalThis（Chrome 71 以前的引擎）：补上了，签名 SDK 才装得全");
+assert.ok(gtAtInject.length > 0 && gtAtInject.every(Boolean), "globalThis is the frame's window at every SDK injection: " + gtAtInject.join(","));
+hasGT = true; gtAtInject.length = 0;
+await B.reset();
+const own = wins[wins.length - 1];
+assert.ok(own.globalThis === own && gtAtInject.every(Boolean), "a frame that has it keeps its own");
+// 自测 --globalthis: "bare" deletes it and does not patch (looks like Tizen 5.5 on the reference TV); "poly" deletes and patches.
+B.stGlobalThis("bare"); gtAtInject.length = 0;
+await B.reset();
+assert.ok(!("globalThis" in wins[wins.length - 1]) && gtAtInject.every((v) => !v), "bare: removed, not patched");
+B.stGlobalThis("poly"); gtAtInject.length = 0;
+await B.reset();
+assert.ok(gtAtInject.length > 0 && gtAtInject.every(Boolean), "poly: removed, then patched");
+B.stGlobalThis(""); hasGT = false;
+await B.reset();
+
+// 9. Script errors in the frame: the first three of each frame are logged (message @file:line:col), the rest are not.
+const fw = wins[wins.length - 1];
+assert.ok(fw.listeners.error && fw.listeners.error.length === 1, "an error listener is on the frame before the SDK loads");
+for (let i = 0; i < 5; i++) { fw.listeners.error[0]({ message: "Uncaught ReferenceError: globalThis is not defined", filename: "https://lf-security.bytegoofy.com/obj/security-secsdk/runtime_bundler_34_v2.js?x=1", lineno: 19, colno: 124308 }); }
+const errLines = logs.filter((l) => /框里脚本出错/.test(l));
+assert.equal(errLines.length, 3, errLines.join(" / "));
+assert.equal(errLines[0], "bridge: 框里脚本出错：Uncaught ReferenceError: globalThis is not defined @runtime_bundler_34_v2.js:19:124308");
+fw.listeners.error[0]({ message: "Script error.", filename: "" });
+assert.equal(logs.filter((l) => /框里脚本出错/.test(l)).length, 3, "still three for this frame");
+
+// 10. The offline page says which network error it was: carried into the reason (still matches NET_RE).
+landOn = "chromewebdata"; errCode = "ERR_NAME_NOT_RESOLVED";
+const coded = await B.reset().then(() => "ready", (e) => e.message);
+assert.equal(coded, "框没加载上 www.douyin.com（落在 chromewebdata，ERR_NAME_NOT_RESOLVED）");
+assert.ok(B.NET_RE.test(coded), "a network-class failure");
+landOn = "www.douyin.com"; errCode = ""; mode = "ok";
+await B.reset();
+
+// 11. 「加上的参数」 lists what we did not put in, in order — the secsdk's timestamp and x-secsdk-web-signature too; a uifid we
+//     carried ourselves is ours, not the SDK's. Bridge.lastAdded() gives the same for the selftest.
+B.stUifid("off");
+mode = "argus"; argusBody = "Blocked by ArgusSecurityPlugin Signature Not Found";
+B.stUifid("pre");
+await B.get("/aweme/v1/web/aweme/post/", { sec_user_id: "s" }).catch(() => {});
+const preLine = logs.filter((l) => /被 Argus 拦下（aweme\/post\/）/.test(l)).pop();
+assert.ok(/加上的参数\[a_bogus,msToken\] UIFID_TEMP 在，和 uifid 一样，uifid 是自己带的（签名前）/.test(preLine), preLine);
+B.stUifid("off"); B.stUifid("forget");
+mode = "secsdk403"; argusBody = "Blocked by ArgusSecurityPlugin Sign Invalid";
+await B.get("/aweme/v1/web/mix/aweme/", { mix_id: "m" }).catch(() => {});
+const mixLine = logs.filter((l) => /被 Argus 拦下（mix\/aweme\/）/.test(l)).pop();
+assert.ok(/加上的参数\[verifyFp,a_bogus,uifid,timestamp,x-secsdk-web-signature\] UIFID_TEMP 在，和 uifid 一样$/.test(mixLine), mixLine);
+assert.ok(!/abc|=s|=1/.test(mixLine), "no values: " + mixLine);
+mode = "secsdk";
+await B.get("/aweme/v1/web/aweme/post/", { sec_user_id: "s" });
+assert.deepEqual([...B.lastAdded()], ["verifyFp", "a_bogus", "uifid", "timestamp", "x-secsdk-web-signature"]);
+B.stUifid("");
+
+console.log("✓ bridge: rebuild rejects in-flight (GET re-sent, POST not), Argus not counted, Argus line names params, a pass says once what was added, offline page is not ready, Uifid Not Found → carry uifid before signing, " +
+  "globalThis patched before the SDK, frame errors logged, offline page names its ERR_ code, added params beyond the whitelist\n  " +
+  line + "\n  " + passed[0] + "\n  " + gtLines()[0] + "\n  " + errLines[0] + "\n  " + mixLine);

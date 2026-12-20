@@ -554,7 +554,7 @@
                 if (cause === "播完" && !Player.isPaused()) { togglePause(); }
                 toast(lastMsg(f), 3000);
             } else if (f.isEmpty() && NET_RE.test(e.message)) {
-                $("empty-msg").textContent = "连不上抖音，网络通了会自己重试";
+                $("empty-msg").textContent = netText();
                 Player.stop();
                 setView("empty");
                 waitForDouyin(f.name + "取不到内容：" + e.message);
@@ -870,19 +870,55 @@
      * 每 15 秒）在主 realm 问一次 www.douyin.com/robots.txt（主 realm 不受 CORS 约束，答了任何状态码都算通，照 update.js 的 applyWhenOnline），
      * 通了就重建签名桥、登录态没问成的再问一次、还停在空页上就重新进这个标签。等满一分钟还不通才当出事传 —— 网络自己回来的不传。
      * 通了、重试又失败（框还是加载不上）的，下一轮先多等一会儿再问，不在一个打不开的框上打转。 */
-    var NET_RE = /连接失败|超时|无响应|框没加载上|脚本加载失败|镜像都加载不了/;
+    var NET_RE = Bridge.NET_RE;      // 连接一类的失败（bridge.js；grid.js 也用它）
     var netWait = null, netRounds = 0;
+    /* 等了一分钟抖音还不通时，再问一下我们自己的更新源通不通（Update.reachable，2026-12-20）：通的就是「这台电视能上网，只是连不上抖音」——
+     * 4rgfpdy4（伊朗）5 秒就落在断网页上、bzajhcy8（俄罗斯）那会儿诊断日志、更新清单都取得到，屏幕上那句「网络通了会自己重试」
+     * 对他们不对（网是通的）。照旧接着等、通了照旧自己重试，只是换一句话。 */
+    var NET_TEXT = "连不上抖音，网络通了会自己重试";
+    var ONLINE_TEXT = "这台电视能上网，但连不上抖音（连上了会自己重试）";
+    function netText() { return netWait && netWait.online ? ONLINE_TEXT : NET_TEXT; }
+    /* 同一类连不上抖音，一台电视一天只传一份（2026-12-20）。等满一分钟才算出事是原来的规矩（见 CLAUDE.md「诊断日志」）；可被拦的地区、
+     * 断网的家里每次打开都会等满一分钟，一份份传上来的都一样，什么也多说不了。按电视上的日期记在 localStorage，分「能上网」「整个断网」两类。 */
+    var NETINC_KEY = "dy.netinc.v1";
+    function netIncident(kind, text) {
+        var t = new Date(), day = t.getFullYear() + "-" + (t.getMonth() + 1) + "-" + t.getDate(), seen = {};
+        try { seen = JSON.parse(localStorage.getItem(NETINC_KEY) || "{}") || {}; } catch (e) {}
+        if (seen[kind] === day) { Log.report("网络", "「" + kind + "」今天已经传过一份，这次不传"); return; }
+        seen[kind] = day;
+        try { localStorage.setItem(NETINC_KEY, JSON.stringify(seen)); } catch (e) {}
+        Diag.incident(text);
+    }
     /* opts.resume：通了、签名桥重建好以后调（看视频看到一半连不上的，接着放）；opts.upNow：第一次问就通了时调，不等、不重建
-     * （连着几条放不了、抖音却是通的：不是连不上，照旧说）。 */
+     * （连着几条放不了、抖音却是通的：不是连不上，照旧说）；opts.gridResume：网格页的列表连不上（grid.js），通了以后它自己看这一页
+     * 还在不在、要不要再取（和 resume 分开放：观众从等着的视频进了网格，两边各管各的）。 */
     function waitForDouyin(why, opts) {
         opts = opts || {};
         if (netWait) {
             if (opts.resume) { netWait.resume = opts.resume; }
+            if (opts.gridResume) { netWait.gridResume = opts.gridResume; }
             return;
         }
-        var w = netWait = {t0: Date.now(), tries: 0, told: false, resume: opts.resume || null, upNow: opts.upNow || null};
+        var w = netWait = {t0: Date.now(), tries: 0, told: false, online: "", resume: opts.resume || null, upNow: opts.upNow || null,
+                           gridResume: opts.gridResume || null};
         netRounds++;
         Log.report("网络", "连不上抖音（" + why + "），等网络通了自己重试" + (netRounds > 1 ? "（第 " + netRounds + " 轮）" : ""));
+        function minute() {
+            Update.reachable(function (host) {
+                if (netWait !== w) { return; }       // 问的这几秒里通了
+                if (host) {
+                    w.online = host;
+                    Log.report("网络", "等了一分钟抖音还不通；别的网站（" + host + "）是通的：这台电视能上网，只是连不上抖音");
+                    if (view === "empty") { $("empty-msg").textContent = ONLINE_TEXT; }
+                    else if (view === "grid") { Grid.netSay(ONLINE_TEXT); }
+                    else { toast(ONLINE_TEXT, 8000); }
+                    netIncident("能上网，连不上抖音", "能上网，但连不上抖音：等了一分钟还不通（" + why + "）");
+                } else {
+                    Log.report("网络", "等了一分钟抖音还不通；更新源也连不上：像是整个断网");
+                    netIncident("连不上抖音", "连不上抖音，等了一分钟还不通（" + why + "）");
+                }
+            });
+        }
         function probe() {
             if (netWait !== w) { return; }
             w.tries++;
@@ -892,7 +928,7 @@
                 done = true;
                 var waited = Date.now() - w.t0;
                 if (x.status > 0) { back(waited, x.status); return; }
-                if (!w.told && waited >= 60000) { w.told = true; Diag.incident("连不上抖音，等了一分钟还不通（" + why + "）"); }
+                if (!w.told && waited >= 60000) { w.told = true; minute(); }
                 setTimeout(probe, waited < 60000 ? 3000 : 15000);
             };
             x.onloadend = end;
@@ -907,19 +943,26 @@
             if (w.tries === 1 && w.upNow) {
                 Log.report("网络", "抖音是通的（" + (waited / 1000).toFixed(1) + " 秒，HTTP " + status + "），不是连不上");
                 w.upNow();
+                if (w.gridResume) { w.gridResume(); }
                 return;
             }
             Log.report("网络", "通了（等了 " + (waited / 1000).toFixed(1) + " 秒，问了 " + w.tries + " 次，HTTP " + status + "），重建签名桥" +
-                       (Account.unsure() ? "、再查一次登录态" : "") + (view === "empty" ? "、重新取" : w.resume ? "、接着放" : ""));
+                       (Account.unsure() ? "、再查一次登录态" : "") + (view === "empty" ? "、重新取" : view === "grid" && w.gridResume ? "、重取列表" : w.resume ? "、接着放" : ""));
             Bridge.reset().then(null, function (e) { Log.report("bridge", "网络回来后重建：" + e.message); }).then(function () {
                 return Account.unsure() ? Account.check("网络回来") : null;
             }).then(function () {
                 if (view === "empty") { retryTab(); }
                 else if (w.resume) { w.resume(); }
+                if (w.gridResume) { w.gridResume(); }
             });
         }
         setTimeout(probe, Math.min(30000, 3000 * netRounds));
     }
+    /* 网格页（精选、作者主页、「我」、选集）的列表连不上抖音：和推荐一样等网络（2026-12-20），底下那行写什么由这里给。 */
+    Grid.onNet(function (why, again) {
+        waitForDouyin(why, {gridResume: again});
+        return netText();
+    });
 
     /* 看视频看到一半连不上抖音（2026-12-13）。y3rrw5dv：一台突尼斯的 Tizen 5.5 放着放着，抖音的接口、视频 CDN 都没了回音（同一时刻
      * 诊断日志传得出去，不是电视断网），一分半钟里一条条「放不了（卡住）」跳过去，推荐又取不到下一条，停在「推荐加载失败，按下键重试」、
@@ -935,7 +978,9 @@
         var at = it && !it.live && ps.id === it.id && ps.shown ? ps.t : 0;
         if (!how.next) { Player.stop(); }
         $("loading").className = "";
-        toast(how.upNow ? "连着几条放不了，看看是不是连不上抖音…" : "连不上抖音，网络通了会自己" + (how.next ? "往下放" : "接着放"), how.upNow ? 4000 : 8000);
+        toast(how.upNow ? "连着几条放不了，看看是不是连不上抖音…" :
+              (netWait && netWait.online ? "这台电视能上网，但连不上抖音（连上了会自己" : "连不上抖音，网络通了会自己") + (how.next ? "往下放" : "接着放") +
+              (netWait && netWait.online ? "）" : ""), how.upNow ? 4000 : 8000);
         waitForDouyin(why, {
             upNow: how.upNow || null,
             resume: function () {

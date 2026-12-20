@@ -483,7 +483,9 @@ var Feed = (function () {
                     if (++attempt >= 6) { return; }
                     return go();
                 }, function (e) {
-                    if (++attempt >= 3) { throw e; }
+                    /* Argus 的 403（「Blocked by ArgusSecurityPlugin …」）每次都一样，再问两轮只是让观众多等 4.5 秒（2026-12-19 avvvfaky：
+                     * 作者主页三次 Signature Not Found，6.3 秒才说没放行）。当场交出去。 */
+                    if (++attempt >= 3 || /ArgusSecurityPlugin/.test(String(e && e.message))) { throw e; }
                     return new Promise(function (r) { setTimeout(r, 1500 * attempt); }).then(go);
                 });
             }

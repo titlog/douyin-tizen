@@ -9,23 +9,33 @@
 // 那个签名连 uifid 一起签；底下补 → Signature Not Found，原样拿掉再放回 → Sign Invalid（结果记在 CLAUDE.md）。
 // 桌面 UA（电视 UA 在桌面上推荐流直接 blocked，见 CLAUDE.md）。每种之间隔几秒，别密集。
 //   node uifid-probe.mjs                       MODES='5.5:off,5.5:,pre,' node uifid-probe.mjs
+// NOGT=1（2026-12-20）：框（www.douyin.com）一建好、SDK 装进去之前就把 globalThis 删掉 —— Chromium 69（Tizen 5.5）没有它（Chrome 71 才有）。
+// secsdk 的 runtime_bundler 第 3 个模块顶层直接引用 globalThis，没有就抛 ReferenceError，后面加 uifid / timestamp / x-secsdk-web-signature
+// 的那段一行都不执行。这一项装得比「藏 UIFID_TEMP」像：cookie 照样看得见。框里的脚本错误（FRAMEERR）、推荐流的参数顺序也一起报。
+//   NOGT=1 MODES='off,pre,' node uifid-probe.mjs
 import { chromium } from 'playwright-core';
 import os from 'node:os';
 
 const exe = os.homedir() + '/Library/Caches/ms-playwright/chromium-1217/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing';
 const browser = await chromium.launch({executablePath: exe, headless: true, args: ['--disable-web-security', '--disable-site-isolation-trials', '--disable-features=IsolateOrigins,site-per-process,BlockThirdPartyCookies', '--autoplay-policy=no-user-gesture-required']});
 const ctx = await browser.newContext({viewport: {width: 1920, height: 1080}, userAgent: process.env.UA || 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36'});
+// 每个框的文档一建好就跑（在页面自己的脚本之前）；只动 www.douyin.com 上的框
+await ctx.addInitScript((nogt) => {
+  if (location.host !== 'www.douyin.com') return;
+  if (nogt) { try { delete self.globalThis; } catch (e) {} console.log('PROBE 框里删掉了 globalThis：typeof=' + typeof self.globalThis); }
+  self.addEventListener('error', (e) => { console.log('FRAMEERR ' + e.message + ' @' + String(e.filename || '').split('/').pop() + ':' + e.lineno + ':' + e.colno); });
+}, !!process.env.NOGT);
 const page = await ctx.newPage();
 const t0 = Date.now();
 const ts = () => ((Date.now() - t0) / 1000).toFixed(1) + 's';
-page.on('console', m => { const t = m.text(); if (/^(bridge|feed|作者|网格): /.test(t)) console.log(ts(), t.slice(0, 260)); });
+page.on('console', m => { const t = m.text(); if (/^(bridge|feed|作者|网格): |^(FRAMEERR|PROBE) /.test(t)) console.log(ts(), t.slice(0, 300)); });
 // 最终地址里参数的顺序（只看签名相关的几个）
 page.on('request', q => {
   const u = new URL(q.url());
-  if (!/\/aweme\/v1\/web\/aweme\/post\//.test(u.pathname)) return;
+  if (!/\/aweme\/v1\/web\/(aweme\/post|tab\/feed)\//.test(u.pathname)) return;
   const keys = [...u.searchParams.keys()];
   const at = keys.indexOf('a_bogus');
-  console.log(ts(), 'REQ aweme/post 参数顺序', keys.filter(k => /^(a_bogus|uifid|verifyFp|fp|msToken|webid)$/.test(k)).join(','), '| a_bogus 之后的全部：', keys.slice(at + 1).join(',') || '（没有）', '| 共', keys.length, '个');
+  console.log(ts(), 'REQ ' + u.pathname.replace(/^\/aweme\/v1\/web\//, '') + ' 参数顺序', keys.filter(k => /^(a_bogus|uifid|verifyFp|fp|msToken|webid)$/.test(k)).join(','), '| a_bogus 之后的全部：', keys.slice(at + 1).join(',') || '（没有）', '| 共', keys.length, '个');
 });
 await page.route(/localhost:8766\/index\.html/, async r => {
   const res = await r.fetch();

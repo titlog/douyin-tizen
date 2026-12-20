@@ -160,7 +160,16 @@ var Mse = (function () {
                 if (!e.xhrHost && x.responseURL) { e.xhrHost = x.responseURL.split("/")[2]; }
             };
             x.onerror = function () { e.xhr = null; done(); fail(new Error("连接失败")); };
-            x.ontimeout = function () { e.xhr = null; done(); fail(new Error(TOTAL_MS / 1000 + " 秒没回完（收到 " + mb(e.xhrGot) + "/" + mb(e.xhrWant) + "）")); };
+            /* timeout 事件不只在 TOTAL_MS 到了时来：Chromium 把网络层的 ERR_TIMED_OUT（连接超时）也当 timeout 发（2026-12-20 桌面测试台：
+             * 请求以 timedout 失败，当场就是这个事件）。bzajhcy8（俄罗斯 Tizen 6.0）开机 30 秒内就报了两条「120 秒没回完」，这句话不对，而且
+             * 不带「超时」，app.js 的 STALL_RE 认不出是网络的事 —— 正在等网络时没停下等，照旧往下跳。没到 TOTAL_MS 的说成连接超时。 */
+            x.ontimeout = function () {
+                var ms = Date.now() - e.xhrAt;
+                e.xhr = null;
+                done();
+                fail(new Error(ms < TOTAL_MS - 1000 ? "连接超时（" + Math.round(ms / 1000) + " 秒，收到 " + mb(e.xhrGot) + "/" + mb(e.xhrWant) + "）" :
+                               TOTAL_MS / 1000 + " 秒没回完（收到 " + mb(e.xhrGot) + "/" + mb(e.xhrWant) + "）"));
+            };
             x.onabort = function () {
                 e.xhr = null;
                 done();

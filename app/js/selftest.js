@@ -1472,7 +1472,64 @@
         });
     }
 
-    var MODES = {uifid: uifidRun, wakeupdate: wakeRun, livecodec: liveCodecRun, tall: tallRun, abseek: abSeek, soak: soak, qr: qrOnly, diag: diagRun, ab: ab, seek: seekRun, author: authorOnly, grid: gridRun, cold: coldRun, probe: probeRun, me: meRun, mix: mixRun, like: likeRun};
+    /* --globalthis（2026-12-20）：Tizen 5.5（Chromium 69）没有 globalThis，secsdk 在框里半路抛错，作品列表、选集加不上 uifid、timestamp、
+     * x-secsdk-web-signature（bridge.js 的 fixGlobalThis）。参考机有 globalThis，所以装：建框时先把框里的 globalThis 删掉（Bridge.stGlobalThis），再问
+     * 当前这条作者的作品列表：
+     *   1. 删了不补（"bare"）、不自己带 uifid：要被拦成 Uifid Not Found，SDK 一个 timestamp / x-secsdk-web-signature 都没加 —— 在电视的引擎上装出 5.5；
+     *   2. 还是不补、自己带 uifid（1.4.16 的修法）：要被拦成 Signature Not Found —— 2026-12-19 突尼斯那台 5.5 的样子；
+     *   3. 删了照常补（"poly"）、不自己带：要放行、有作品，SDK 自己加了 uifid、timestamp、x-secsdk-web-signature。
+     * 跑完换回正常的框、忘掉学到的 uifid。证明的是「电视的引擎上缺 globalThis 就是 5.5 那个样子、补上就好」，5.5 上别的缺不缺只有 5.5 的日志能答。 */
+    function gtRun() {
+        Log.report("SELFTEST", "开始 --globalthis");
+        function restore() {
+            Bridge.stGlobalThis("");
+            Bridge.stUifid("");
+            Bridge.stUifid("forget");
+            return Bridge.reset().then(null, function () {});
+        }
+        function ask() {
+            var it = window.__app.current() || {};
+            return Bridge.get("/aweme/v1/web/aweme/post/", {
+                sec_user_id: it.secUid || "", max_cursor: "0", locate_query: "false", show_live_replay_strategy: "1", need_time_list: "1",
+                time_list_query: "0", whale_cut_token: "", cut_version: "1", count: "18", publish_video_strategy_type: "2"
+            }).then(function (j) { return {ok: true, n: (j.aweme_list || []).length, code: j.status_code, added: Bridge.lastAdded()}; },
+                    function (e) { return {ok: false, why: e.message, added: Bridge.lastAdded()}; });
+        }
+        function signed(r) { return r.added.indexOf("timestamp") >= 0 && r.added.indexOf("x-secsdk-web-signature") >= 0; }
+        /* 框里 globalThis 在不在，装完 SDK 之后问不出来：bdms 里带的 core-js 会自己补一个（太晚了，secsdk 先装、已经停了）。看 bridge 那几行 */
+        return waitShown("", 40000).then(function () { return wait(3000); }).then(function () {
+            Bridge.stUifid("forget");
+            Bridge.stUifid("off");
+            Bridge.stGlobalThis("bare");
+            return Bridge.reset();
+        }).then(function () {
+            return wait(2000).then(ask);
+        }).then(function (r) {
+            check("框里删掉 globalThis、不补、不自己带 uifid：作品列表被拦成 Uifid Not Found，SDK 没加签名", !r.ok && /Uifid Not Found/.test(r.why) && !signed(r),
+                  (r.ok ? "放行了（" + r.n + " 条）—— 没装像" : r.why) + "；加上的参数[" + r.added.join(",") + "]");
+            Bridge.stUifid("pre");
+            return wait(3000).then(ask);
+        }).then(function (r) {
+            check("还是不补、自己带 uifid（1.4.16 的修法）：被拦成 Signature Not Found", !r.ok && /Signature Not Found/.test(r.why),
+                  (r.ok ? "放行了（" + r.n + " 条）" : r.why) + "；加上的参数[" + r.added.join(",") + "]");
+            Bridge.stUifid("off");
+            Bridge.stGlobalThis("poly");
+            return Bridge.reset();
+        }).then(function () {
+            return wait(2000).then(ask);
+        }).then(function (r) {
+            check("删掉之后照常补上（不自己带 uifid）：作品列表放行，SDK 自己加了 uifid、timestamp、x-secsdk-web-signature",
+                  r.ok && r.n > 0 && signed(r) && r.added.indexOf("uifid") >= 0,
+                  (r.ok ? "status_code=" + r.code + "，" + r.n + " 条" : r.why) + "；加上的参数[" + r.added.join(",") + "]");
+            return restore();
+        }).then(function () {
+            Log.report("SELFTEST", fails ? "结束，" + fails + "/" + steps + " 步失败" : "结束，全部通过（" + steps + " 步）");
+        }, function (e) {
+            return restore().then(function () { Log.report("SELFTEST", "中止：" + e.message + "（" + fails + "/" + steps + " 步失败）"); });
+        });
+    }
+
+    var MODES = {globalthis: gtRun, uifid: uifidRun,wakeupdate: wakeRun, livecodec: liveCodecRun, tall: tallRun, abseek: abSeek, soak: soak, qr: qrOnly, diag: diagRun, ab: ab, seek: seekRun, author: authorOnly, grid: gridRun, cold: coldRun, probe: probeRun, me: meRun, mix: mixRun, like: likeRun};
     if (SELFTEST === "mse" || SELFTEST === "splice" || SELFTEST === "livemse") { return; }   // js/msespike.js 自己跑
     window.addEventListener("load", function () { setTimeout(MODES[SELFTEST] || run, 500); });
 })();
