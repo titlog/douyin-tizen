@@ -693,20 +693,39 @@
             q.onerror = function () { Log.report("login", "二维码图片加载失败（src 长度 " + s.src.length + "，开头 " + s.src.slice(0, 22) + "）"); };
             q.src = s.src;
             $("qr").style.visibility = "visible";
+            q.parentNode.className = "qr-box";
             $("login-msg").textContent = "打开抖音 App，点左上角「扫一扫」";
+        } else if (s.phase === "noqr") {
+            /* 官网框里的二维码没了：电视上也收起来（框调暗，和「正在生成」那个空白框分开）；官网新说了话就照搬（2026-12-27）。 */
+            $("qr").style.visibility = "hidden";
+            $("qr").parentNode.className = "qr-box gone";
+            if (s.msg) { $("login-msg").textContent = s.msg; }
         } else if (s.phase === "status" || s.phase === "error") {
             $("login-msg").textContent = s.msg;
-        } else if (s.phase === "done") {
-            $("login-msg").textContent = "登录成功，正在加载…";
-            Account.check("登录后").then(function (st) {
+        } else if (s.phase === "done" || s.phase === "maybe") {
+            /* done：框落到了 robots.txt。maybe：扫了码之后卡住了（login.js 说卡在哪），也许其实已经登上了 —— 都拿 history/read 判。 */
+            var sure = s.phase === "done";
+            $("login-msg").textContent = sure ? "登录成功，正在加载…" : "看看登上了没有…";
+            Account.check(sure ? "登录后" : "登录后（" + s.why + "）").then(function (st) {
                 if (view !== "login") { return; }
-                if (!st.loggedIn) {
-                    Log.report("login", "框跳到了 robots.txt，但 query/user 仍然判为未登录");
+                if (!st.loggedIn && sure) {
+                    Log.report("login", "框跳到了 robots.txt，但 history/read 仍然判为未登录");
                     Diag.incident("扫码之后仍然判为未登录");
                     $("login-msg").textContent = "登录好像没有成功，3 秒后换一张二维码";
                     setTimeout(function () { if (view === "login") { startLogin(); } }, 3000);
                     return;
                 }
+                if (!st.loggedIn) {
+                    if (s.report) { Diag.incident("扫码登录卡住：" + s.why); }
+                    if (s.restart) {
+                        $("login-msg").textContent = "没登上，3 秒后换一张二维码";
+                        setTimeout(function () { if (view === "login") { startLogin(); } }, 3000);
+                    } else {
+                        $("login-msg").textContent = "还没登上：手机上点「确认登录」了吗？";
+                    }
+                    return;
+                }
+                if (!sure) { Log.report("login", "其实已经登上了（" + s.why + "）"); }
                 toast("登录成功", 2500);
                 Feed.clearCache();
                 Account.forgetProfile();
@@ -719,6 +738,7 @@
     function startLogin() {
         $("login-msg").textContent = "正在生成二维码…";
         $("qr").style.visibility = "hidden";
+        $("qr").parentNode.className = "qr-box";
         Login.start(onLoginState);
     }
 

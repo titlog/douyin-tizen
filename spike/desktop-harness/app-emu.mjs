@@ -52,6 +52,64 @@ if (process.env.BLOCK) await page.route(new RegExp(process.env.BLOCK), r => {
 if (process.env.LS) await ctx.addInitScript((ls) => { if (location.host === 'localhost:8766') { for (const k in ls) localStorage.setItem(k, ls[k]); } }, JSON.parse(process.env.LS));
 // SELFTEST=author 之类：改写 config.js，桌面上先把自测本身走一遍（判据写错了在这里就能看出来）。
 if (process.env.SELFTEST) await page.route(/localhost:8766\/js\/config\.js/, async r => { const res = await r.fetch(); r.fulfill({response: res, body: (await res.text()).replace(/var SELFTEST = [^;]+;/, 'var SELFTEST = ' + process.env.SELFTEST + ';')}); });
+// FAKE_LOGIN=<情形>：官网登录页（login_page、get_qrcode、check_qrconnect）换成假的，把扫码之后的各种样子走一遍（2026-12-27，douyin-tizen#2）。
+// 真扫码要拿真账号，这里只看 login.js / app.js 认不认得出、电视上说什么、传不传日志（配 INCIDENTS=1）。出码后 8 秒「扫了码」，然后：
+//   ok      5 秒后确认，跳 robots.txt；history/read、notice/count 改回 0（装作登上了）
+//   stall   一直是 scanned（官网照问）            quiet   扫了码之后官网不再问，框也不跳（像确认了却跳不出去）
+//   risk    4 秒后页面上换成风控的话、二维码没了    away    4 秒后确认，跳到一个不许嵌入的页面（落到 chrome-error）
+//   fast    扫码不到 1 秒就确认、跳到 chrome-error（回答长度各只变一次）
+//   expire  6 秒后过期，点「刷新」换一张（第二张不再扫）    dead    没人扫，官网问了三次就不问了
+// 回答长度：这里的 --disable-web-security 让 Resource Timing 的长度一律是 0（电视上读不读得到另说），假页面自己带一个 PerformanceObserver，
+// 照实报长度和状态码；FAKE_NOSIZE=1 报 0，看读不到长度的电视上怎么走。
+if (process.env.FAKE_LOGIN) {
+  const sc = process.env.FAKE_LOGIN;
+  let codeAt = 0, codes = 0, confirmed = false;
+  const say = (status, extra) => JSON.stringify({data: Object.assign({captcha: '', desc_url: '', description: '', error_code: 0, extra: '', scan_app_id: 0, status}, extra || {}), message: 'success'});
+  const html = `<!doctype html><meta charset="utf-8"><title>抖音</title><body>
+<div><div>扫码登录</div><div class="c"><div><div><div><img id="qr" style="width:178px;height:178px"></div></div></div><div id="tip">如何扫码 打开「抖音APP」点击左上角 扫一扫</div></div>
+<div>验证码登录 密码登录 获取验证码 登录</div><div>登录即代表同意用户协议和隐私政策</div></div>
+<script>
+var SC = ${JSON.stringify(sc)}, SIZES = ${process.env.FAKE_NOSIZE ? 'false' : 'true'}, polls = 0, scannedSeen = 0, obs = [];
+window.PerformanceObserver = function (cb) { this.cb = cb; };
+PerformanceObserver.prototype.observe = function () { obs.push(this); };
+PerformanceObserver.prototype.disconnect = function () { var i = obs.indexOf(this); if (i >= 0) obs.splice(i, 1); };
+function emit(u, x) { var e = {name: location.origin + u + '?t=1', decodedBodySize: SIZES ? x.responseText.length : 0, responseStatus: x.status, initiatorType: 'xmlhttprequest'};
+  obs.forEach(function (o) { o.cb({getEntries: function () { return [e]; }}); }); }
+function img() { var c = document.createElement('canvas'); c.width = c.height = 512; var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 512, 512); g.fillStyle = '#000';
+  for (var i = 0; i < 300; i++) { g.fillRect((Math.random() * 32 | 0) * 16, (Math.random() * 32 | 0) * 16, 16, 16); } return c.toDataURL('image/png'); }
+function get(u, f) { var x = new XMLHttpRequest(); x.open('GET', u + '?t=' + Date.now()); x.onload = function () { emit(u, x); f(JSON.parse(x.responseText)); }; x.send(); }
+function code() { get('/passport/web/get_qrcode/', function () { document.getElementById('qr').src = img(); document.getElementById('tip').textContent = '如何扫码 打开「抖音APP」点击左上角 扫一扫'; setTimeout(poll, 1500); }); }
+function poll() {
+  get('/passport/web/check_qrconnect/', function (j) {
+    var s = j.data.status; polls++;
+    if (s === 'scanned') { scannedSeen++; }
+    if (s === 'confirmed') { location.href = j.data.redirect_url; return; }
+    if (s === 'expired') { document.getElementById('tip').innerHTML = '二维码已失效 <span id="r">点击刷新</span>'; document.getElementById('r').onclick = code; return; }
+    if (s === 'risk') { var q = document.getElementById('qr'); q.parentNode.removeChild(q); document.getElementById('tip').textContent = '当前登录环境存在风险，请稍后再试'; return; }
+    if (SC === 'quiet' && scannedSeen >= 2) { return; }
+    if (SC === 'dead' && polls >= 3) { return; }
+    setTimeout(poll, 1500);
+  });
+}
+code();
+</script>`;
+  await page.route(/www\.douyin\.com\/login_page/, r => r.fulfill({contentType: 'text/html; charset=utf-8', body: html}));
+  await page.route(/www\.douyin\.com\/passport\/web\/get_qrcode\//, r => { codeAt = Date.now(); codes++; r.fulfill({contentType: 'application/json', body: say('new', {qrcode: 'x'.repeat(40)})}); });
+  await page.route(/www\.douyin\.com\/passport\/web\/check_qrconnect\//, r => {
+    const t = (Date.now() - codeAt) / 1000;
+    let st = t < 8 || sc === 'dead' || (sc === 'expire' && codes > 1) ? 'new' : 'scanned', extra = {};
+    const after = {ok: 13, risk: 12, away: 12, fast: 8.8, expire: 14}[sc];
+    if (st === 'scanned' && after && t >= after) {
+      st = {ok: 'confirmed', risk: 'risk', away: 'confirmed', fast: 'confirmed', expire: 'expired'}[sc];
+      if (st === 'confirmed') { confirmed = sc === 'ok'; extra.redirect_url = sc === 'ok' ? 'https://www.douyin.com/robots.txt' : 'https://www.douyin.com/fake-away/'; }
+    }
+    if (st === 'scanned') extra.avatar_url = 'https://p3.douyinpic.com/fake.jpeg';
+    console.log(((Date.now() - t0) / 1000).toFixed(1) + 's', 'FAKE check_qrconnect →', st);
+    r.fulfill({contentType: 'application/json', body: say(st, extra)});
+  });
+  await page.route(/www\.douyin\.com\/fake-away\//, r => r.fulfill({status: 200, contentType: 'text/html', headers: {'x-frame-options': 'DENY'}, body: 'away'}));
+  await page.route(/\/aweme\/v1\/web\/(history\/read|notice\/count)\//, r => confirmed ? r.fulfill({contentType: 'application/json', body: '{"status_code":0}'}) : r.continue());
+}
 await page.goto(process.env.APP_URL || 'http://localhost:8766/index.html');
 // INCIDENTS=1：Diag.incident 换成只打一行「INCIDENT 原因」（2026-12-20）。桌面 UA（推荐流才放行）下 diag.js 一律不传，看不出出没出事；
 // 电视 UA 下推荐流 blocked。这样桌面 UA 也数得清什么时候当了出事。

@@ -71,6 +71,8 @@ if [ "$APP" = "$ROOT/app" ]; then node "$ROOT/tools/bridge-verify.mjs" >/dev/nul
 if [ "$APP" = "$ROOT/app" ]; then node "$ROOT/tools/live-verify.mjs" >/dev/null 2>&1 || { node "$ROOT/tools/live-verify.mjs" | grep '✗' -A3; echo "  refuse to deploy"; exit 1; }; fi
 # H.264 上限管到横屏的宽（2026-12-13）：有上限时横屏挑宽不过 1920 的档、宽片卡在第一帧学到上限、矮一档重放。
 if [ "$APP" = "$ROOT/app" ]; then node "$ROOT/tools/h264cap-verify.mjs" >/dev/null 2>&1 || { node "$ROOT/tools/h264cap-verify.mjs" | grep '✗' -A3; echo "  refuse to deploy"; exit 1; }; fi
+# 扫码登录扫了码之后那一段（2026-12-27，douyin-tizen#2）：卡住了先问登录态、各传一次日志，出码之后落到错误页不当断网。
+if [ "$APP" = "$ROOT/app" ]; then node "$ROOT/tools/login-verify.mjs" >/dev/null 2>&1 || { node "$ROOT/tools/login-verify.mjs" | grep '✗' -A3; echo "  refuse to deploy"; exit 1; }; fi
 
 # 地址、自测开关、更新源只进包，不进仓库：打完包、或者中途任何一步退出，都改回去。
 restore_config() {

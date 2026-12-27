@@ -152,6 +152,7 @@ iframe.bridge { position: absolute; left: 0; top: 0; width: 1px; height: 1px; bo
 #login.show, #empty.show { display: block; }
 #login-title { margin-top: 170px; font-size: 44px; font-weight: bold; }
 .qr-box { width: 440px; height: 440px; margin: 50px auto 0; background: #fff; border-radius: 20px; padding: 20px; box-sizing: border-box; }
+.qr-box.gone { background: #2a2c38; }
 #qr { width: 400px; height: 400px; image-rendering: pixelated; visibility: hidden; }
 #login-msg { margin-top: 40px; font-size: 32px; min-height: 44px; }
 #empty-msg { margin-top: 440px; font-size: 38px; }
