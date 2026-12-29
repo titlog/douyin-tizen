@@ -240,8 +240,8 @@ var Login = (function () {
             if (bad) {
                 cb({phase: "status", msg: extra.slice(0, 80)});
                 stuck("text", "页面上多出" + bad + "这类话");
-            } else if (/已扫码/.test(kinds(extra))) {
-                onScanned("页面上出了「扫码成功」");
+            } else if (/已扫码|确认/.test(kinds(extra))) {
+                onScanned("页面上出了「扫码成功 / 确认」");
             } else if (!base && /身份验证|安全验证|验证身份/.test(body)) {
                 cb({phase: "status", msg: body.slice(0, 60)});
             }
@@ -298,6 +298,8 @@ var Login = (function () {
     function trouble(extra) {
         if (!extra) { return ""; }
         var k = kinds(extra).replace(/^类别 /, "").replace(/，\d+ 字$/, "").split("·"), out = [];
+        /* 扫了码之后官网那句「在手机上确认」旁边就有一个「取消」按钮：正常的一步，不是卡住（2026-12-28 三台都误报了，一台 8 秒后就登上了） */
+        if (k.indexOf("确认") >= 0 && !/已取消|取消了|拒绝/.test(extra)) { k = k.filter(function (x) { return x !== "取消"; }); }
         for (var i = 0; i < k.length; i++) { if (/^(验证|短信|风控|失败|取消)$/.test(k[i])) { out.push(k[i]); } }
         return out.length ? "「" + out.join("·") + "」" : "";
     }

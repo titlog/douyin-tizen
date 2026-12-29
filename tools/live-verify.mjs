@@ -21,7 +21,8 @@ async function t(name, fn) {
   try { await fn(); console.log("✓ " + name); }
   catch (e) { failures++; console.log("✗ " + name + "\n    " + String(e && e.stack || e).split("\n").slice(0, 6).join("\n    ")); }
 }
-const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+/* 等 ms 毫秒，再多转几圈：机器忙的时候（2026-12-29，负载 600 多）5 毫秒的计时器和被测代码里接连排的几个 0 毫秒计时器会挤在同一圈，先轮到这边就白判一次失败 */
+const tick = async (ms = 0) => { await new Promise((r) => setTimeout(r, ms)); for (let i = 0; i < 10; i++) { await new Promise((r) => setTimeout(r, 1)); } };
 
 /* ---------- 一个直播间，形状照 /webcast/feed/ ---------- */
 function room(id, {origin = "h265"} = {}) {

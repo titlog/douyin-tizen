@@ -151,9 +151,31 @@ var Bridge = (function () {
         } catch (e) {}
     }
 
+    /* 签名后面多出来的 uid（2026-12-29）。secsdk 有两个改地址的策略：webSign 接上 uifid,timestamp,x-secsdk-web-signature，这个签名签的是整条地址；
+     * diggParams 接上 uid（MD5）。谁先谁后不一定，同一台电视昨天没有 uid、今天有：uid 接在签名后面，服务器就回 403 Sign Invalid
+     * （诊断日志：uid 在签名后面的 5 次全被拦，在签名前面的 3 次全放行，没有 uid 的也放行 —— BXAJ-4AJA、FSR5-GDVM）。
+     * 在 SDK 底下（装 SDK 之前换掉框里的 open）把接在签名后面的那个 uid 去掉：签名签的就还是原来那条地址。签名前面的不动。
+     * lateMode 给自测 --lateuid："bare" 签名后面补一个 uid、不去掉（装成被拦的样子），"fix" 补一个再照常去掉。 */
+    var LATE_UID = /([?&]x-secsdk-web-signature=[^&#]*)&uid=[^&#]*/;
+    var lateMode = "", lateTold = false;
+    function fixLateUid(win) {
+        var P = win.XMLHttpRequest && win.XMLHttpRequest.prototype, open = P && P.open;
+        if (!open) { return; }
+        P.open = function (method, url) {
+            var a = Array.prototype.slice.call(arguments), u = String(url);
+            if (lateMode && /[?&]x-secsdk-web-signature=/.test(u) && !LATE_UID.test(u)) { u = a[1] = u + "&uid=d41d8cd98f00b204e9800998ecf8427e"; }
+            if (lateMode !== "bare" && LATE_UID.test(u)) {
+                a[1] = u.replace(LATE_UID, "$1");
+                if (!lateTold) { lateTold = true; Log.report("bridge", "签名 SDK 把 uid 接在了签名后面（这样会被拦成 Sign Invalid）：去掉了"); }
+            }
+            return open.apply(this, a);
+        };
+    }
+
     function installSdk(win) {
         var tStart = Date.now();
         frameErrors(win);
+        fixLateUid(win);
         fixGlobalThis(win);
         var chain =Promise.all(SDKS.map(function (src) { return loadScriptIn(win, src); })).then(function () {
             marks.sdk = Date.now() - tStart;
@@ -454,6 +476,8 @@ var Bridge = (function () {
         uifidLearnt: function () { return uifidPre; },
         /* 自测 --globalthis：框里的 globalThis 先删掉再装 SDK（""：不动；"bare"：删了不补，装成 Tizen 5.5；"poly"：删了照常补）。下一次建框生效。 */
         stGlobalThis: function (mode) { gtMode = mode || ""; },
+        /* 自测 --lateuid：签名后面补一个 uid（""：不补；"bare"：补了不去掉；"fix"：补了照常去掉）。马上生效。 */
+        stLateUid: function (mode) { lateMode = mode || ""; },
         /* 最近一个回来的请求，SDK 往地址里加了哪些参数（名字）。 */
         lastAdded: function () { return lastX ? addedParams(lastX).added : []; },
         NET_RE: NET_RE,

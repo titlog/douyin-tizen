@@ -8,6 +8,7 @@
  *   - 扫了码 2 分钟没登上：问一次登录态（不换码）；官网不再问 check_qrconnect：问登录态、换码；电视挂起过不算；
  *   - 过期：点「刷新」（不点到 script 里的字），30 秒没新码就重开；
  *   - 页面上多出风控 / 验证这类话：原话给电视，传一次日志（日志里只有类别，没有原话），同一种第二次不传；
+ *   - 扫了码之后那句「在手机上确认 · 取消」是正常的一步，不算卡住；真的取消 / 拒绝了才算（2026-12-28 三台误报）；
  *   - 框里的二维码没了：电视上也收起来，回来了再出；502 的回答长度不算扫了码。
  *
  *   node tools/login-verify.mjs
@@ -202,6 +203,25 @@ t("页面上多出风控的话：原话给电视，日志里只有类别；同�
   tv.page.body = BASE_TEXT; tv.run(800);
   tv.page.body = BASE_TEXT + " 操作频繁，请稍后再试"; tv.run(800);
   assert.equal(tv.incidents.length, 1);
+});
+
+t("扫了码之后页面上的「在手机上确认 · 取消」（14 个字）是正常的一步：提示去手机上确认，不传日志（2026-12-28）", () => {
+  const tv = television(); ready(tv);
+  polls(tv, 2, 131);
+  tv.page.body = BASE_TEXT + " 请在手机上确认登录 取消"; tv.run(800);
+  assert.equal(tv.incidents.length, 0, tv.incidents.join(" / "));
+  assert.equal(tv.states.filter((s) => s.phase === "status").pop().msg, "已扫码，请在手机上点「确认登录」");
+});
+
+t("真的取消了、拒绝了，或者「确认」旁边还有风控 / 验证：照旧原话给电视、传一次", () => {
+  for (const [said, kind] of [["你已取消登录 请重新扫码确认", "取消"], ["手机上拒绝了登录确认", "取消"], ["登录已取消", "取消"], ["请确认是本人操作 当前环境存在风险 取消", "风控"], ["请完成短信验证后确认 取消", "验证"]]) {
+    const tv = television(); ready(tv);
+    polls(tv, 2, 131);
+    tv.page.body = BASE_TEXT + " " + said; tv.run(800);
+    assert.equal(tv.incidents.length, 1, said);
+    assert.match(tv.incidents[0], new RegExp(kind));
+    assert.ok(!tv.states.some((s) => /已扫码/.test(s.msg || "")), said);
+  }
 });
 
 t("「验证码登录」「获取验证码」是登录页本来就有的字：不算验证", () => {

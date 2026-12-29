@@ -13,6 +13,8 @@
 // secsdk 的 runtime_bundler 第 3 个模块顶层直接引用 globalThis，没有就抛 ReferenceError，后面加 uifid / timestamp / x-secsdk-web-signature
 // 的那段一行都不执行。这一项装得比「藏 UIFID_TEMP」像：cookie 照样看得见。框里的脚本错误（FRAMEERR）、推荐流的参数顺序也一起报。
 //   NOGT=1 MODES='off,pre,' node uifid-probe.mjs
+// "late:bare" / "late:fix"（2026-12-29）：签名后面补一个 uid，不去掉 → Sign Invalid；照常去掉 → 放行（bridge.js 的 fixLateUid）
+//   MODES='late:bare,late:fix,' node uifid-probe.mjs
 import { chromium } from 'playwright-core';
 import os from 'node:os';
 
@@ -55,7 +57,8 @@ const results = [];
 for (const mode of (process.env.MODES || '5.5:off,5.5:,pre,').split(',')) {
   const r = await page.evaluate(async (mode0) => {
     /* "5.5:" 前缀：框里 document.cookie 看不见 UIFID_TEMP（签名 SDK 拿不到它、不加 uifid —— Tizen 5.5 上的样子），然后按后面的处理 */
-    const as55 = mode0.indexOf('5.5:') === 0, mode = as55 ? mode0.slice(4) : mode0;
+    const as55 = mode0.indexOf('5.5:') === 0, late = mode0.indexOf('late:') === 0, mode = as55 ? mode0.slice(4) : late ? '' : mode0;
+    Bridge.stLateUid(late ? mode0.slice(5) : '');
     const win = document.querySelector('iframe.bridge').contentWindow, d = win.document;
     const desc = Object.getOwnPropertyDescriptor(win.Document.prototype, 'cookie');
     if (as55) Object.defineProperty(d, 'cookie', {configurable: true, get() { return desc.get.call(d).split('; ').filter(c => c.indexOf('UIFID_TEMP=') !== 0).join('; '); }, set(v) { desc.set.call(d, v); }});

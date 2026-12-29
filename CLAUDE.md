@@ -184,6 +184,7 @@ node tools/h264cap-verify.mjs            # 横屏宽不过 1920、宽片卡在�
 node tools/login-verify.mjs              # 扫码登录扫了码之后那一段的离线验证：假框、假时钟（deploy、release 都卡着它）
 zsh tools/deploy.sh --uifid              # 装成 Tizen 5.5（签名 SDK 看不见 UIFID_TEMP）：作品列表被拦成 Uifid Not Found → 学到自己带、签名前带上 uifid 放行（2 步，20 秒），见「作者主页」
 zsh tools/deploy.sh --globalthis         # 框里删掉 globalThis（Tizen 5.5 没有它）：不补 → Uifid Not Found，自己带 uifid → Signature Not Found，补上 → 放行、SDK 自己加了 timestamp 和签名（3 步，约 40 秒），见「作者主页」
+zsh tools/deploy.sh --lateuid            # 签名后面多一个 uid：不去掉 → Sign Invalid，去掉 → 放行（3 步，约 30 秒），见「作者主页」
 zsh tools/deploy.sh --livecodec          # 假装问询说高的 H.265 不行 / H.265 解码失败 / 什么都解不了：直播挑档、降档、停下来说解不了（4 步，约 2 分钟），见「直播的 H.265」
 node tools/live-verify.mjs               # 直播挑档、降档、mpegts 出错时不当场拆的离线验证（deploy、release 都卡着它）
 node tools/bridge-verify.mjs             # 签名桥离线验证：重建时在途的请求、Argus 的 403、放行时加了哪些参数、Uifid Not Found 学到自己带 uifid、框里补 globalThis、框里脚本出错、断网页的 ERR_（deploy、release 都卡着它）
@@ -334,6 +335,7 @@ robots.txt 不会；框落到 robots.txt 就算登录完成。二维码图片搬
   慢一次就会把正在扫的码换掉，放到 30 秒。
 - **扫了码 2 分钟还没登上**：问一次登录态，不换码（也许还在手机上确认）。**扫了码之后官网换了一张新码**：传日志。
 - **页面上多出来的话**（比二维码出来那一刻整页文字多出来的词）里有验证、短信、风控、失败、取消这类：原话放到电视上，传日志。
+  **「确认」旁边的「取消」不算**（12-29）：扫了码之后官网那句「在手机上确认」就带一个「取消」按钮，三台都当卡住传了日志，一台 8 秒后就登上了；现在当作扫了码。真的「已取消」「拒绝」照旧。
   日志、出事原因里只有类别，原话包在 `Diag.priv` 里。
 - 框里的二维码没了（连着三次没找到）电视上也收起来、框调暗（和「正在生成」那个空白框分开）；回来了再出。
 - 问登录态（app.js 收到 `maybe`）：已经登上了就照登录成功走；没登上传一次日志（「扫码登录卡住：…」，每种一次运行只传一次）。
@@ -649,6 +651,11 @@ TA 的最后一个作品自己放完就停住（不停的话 MSE 播放头停在
   `SELFTEST='"globalthis"'` 3 步全过；`zsh tools/deploy.sh --globalthis` 是电视上的同一套（框里先删掉再装：不补 → `Uifid Not Found`、自己带 →
   `Signature Not Found`、补上 → 放行且 SDK 自己加了签名）。**电视上还没跑过；5.5 上补上之后后面那段还缺不缺别的，要看下一份 5.5 的日志**
   （「放行了（aweme/post/）」那行、有没有「框里脚本出错」）。经过见 `docs/诊断日志复查-2026-12-20.md`。
+- **签名后面多出来的 `uid`（2026-12-29）**：BXAJ-4AJA（Tizen 10）、FSR5-GDVM（Tizen 6.5）作者主页、选集 403 `Sign Invalid`，加上的参数最后多一个 `uid`；
+  日志里 `uid` 在签名后面的 5 次全被拦，在签名前面的 3 次、没有 `uid` 的都放行。它也是 secsdk 加的（`diggParams` 策略接 `uid=MD5(…)`，`webSign` 策略接
+  `uifid,timestamp,x-secsdk-web-signature`，签的是整条地址），两个策略谁先谁后不一定，同一台电视昨天好今天坏。**修法**（`bridge.js` 的 `fixLateUid`）：
+  装 SDK 之前换掉框里的 `open`，把接在签名**后面**的那个 `uid` 去掉，签名签的还是原来那条；前面的不动。一次运行说一行。桌面（`uifid-probe.mjs`
+  `MODES='late:bare,late:fix,'`）和电视（`--lateuid`）对着真服务器都是：补一个不去掉 → `Sign Invalid`，去掉 → 放行。
 - **重建签名桥时还没回来的请求**：旧框被拿掉，框里的 XHR 一个回调都不来，只能等外面那 15 秒 —— 同一台电视上作者资料 11 次里
   8 次「超时」，每次都在重建之后正好 15 秒。现在重建时当场拒掉，GET 在新框上再发一次，写请求不重发（旧框里那一下可能已经到了服务器）。
   `node tools/bridge-verify.mjs`（假框，deploy、release 卡着）测这两件，改之前的代码在第一项上就是那个 15 秒超时。

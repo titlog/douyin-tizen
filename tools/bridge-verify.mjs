@@ -12,6 +12,8 @@
  *     自测的 "bare" / "poly"（2026-12-20）；
  *   - 框里的脚本错误记前三条；落在断网页上时把错误页里的 ERR_xxx 带进那句话；「加上的参数」列的是我们没放的那些
  *     （timestamp、x-secsdk-web-signature 也看得见，我们自己带的 uifid 不算 SDK 加的）（2026-12-20）。
+ *   - 签名 SDK 把 uid 接在签名后面的（403 Sign Invalid）：交给原生 open 之前去掉，签名前面的 uid、别的参数、没有签名的地址都不动；
+ *     自测的 "bare" / "fix"（2026-12-29）。
  *
  *   node tools/bridge-verify.mjs
  */
@@ -22,6 +24,7 @@ const src = fs.readFileSync(new URL("../app/js/bridge.js", import.meta.url), "ut
 const logs = [];
 const pending = [];          // XHRs that have not answered, per frame
 let mode = "hang", frameNo = 0, argusBody = "", landOn = "www.douyin.com", injected = 0, jar = "ttwid=1; UIFID_TEMP=abc";
+let sdkTail = "";            // 签名 SDK 往地址后面接的
 let hasGT = false, errCode = "";   // 新建的框里本来有没有 globalThis；断网页里写的 ERR_xxx
 const gtAtInject = [];      // 每注入一个 SDK 脚本时，框里的 globalThis 是不是框自己
 const wins = [];
@@ -43,7 +46,10 @@ function makeWin(n) {
     }
   }
   win.XMLHttpRequest = XHR;
-  win.document = { head: { appendChild(s) { injected++; gtAtInject.push(win.globalThis === win); setTimeout(() => s.onload(), 1); } }, createElement() { return {}; }, get cookie() { return jar; } };
+  /* 签名 SDK 装上时把 open 包一层，往地址后面接参数（真的 secsdk 就是这样）；sdkTail 是它接的那一串 */
+  win.hook = () => { if (win.hooked || !sdkTail) { return; } win.hooked = true; const o = XHR.prototype.open;
+    XHR.prototype.open = function (m, url, ...rest) { return o.call(this, m, url + sdkTail, ...rest); }; };
+  win.document = { head: { appendChild(s) { injected++; win.hook(); gtAtInject.push(win.globalThis === win); setTimeout(() => s.onload(), 1); } }, createElement() { return {}; }, get cookie() { return jar; } };
   win.location = landOn === "www.douyin.com" ? { href: "https://www.douyin.com/robots.txt", host: "www.douyin.com" } : { href: "chrome-error://" + landOn + "/", host: landOn };
   if (landOn !== "www.douyin.com" && errCode) { win.loadTimeData = { data_: { errorCode: errCode } }; }
   if (hasGT) { win.globalThis = win; }
@@ -213,6 +219,27 @@ await B.get("/aweme/v1/web/aweme/post/", { sec_user_id: "s" });
 assert.deepEqual([...B.lastAdded()], ["verifyFp", "a_bogus", "uifid", "timestamp", "x-secsdk-web-signature"]);
 B.stUifid("");
 
+// 12. The SDK sometimes appends uid after x-secsdk-web-signature, which signs the whole address (403 Sign Invalid): it is dropped
+//     below the SDK, right before the native open. A uid before the signature is signed: untouched. Said once per run.
+const POST = "/aweme/v1/web/aweme/post/", lateLines = () => logs.filter((l) => /uid 接在了签名后面/.test(l));
+const sent = async (tail, path = POST) => { sdkTail = tail; mode = "ok"; await B.reset(); await B.get(path, { sec_user_id: "s" }); return opened[opened.length - 1]; };
+const SIG = "&a_bogus=x&uifid=abc&timestamp=1&x-secsdk-web-signature=s";
+const plainUrl = await sent(SIG);
+assert.ok(plainUrl.endsWith(SIG), plainUrl); assert.equal(lateLines().length, 0);
+assert.equal(await sent(SIG + "&uid=0123abcd"), plainUrl, "the late uid is dropped, the signed part is byte for byte the same");
+assert.equal(lateLines().length, 1); assert.ok(!/0123abcd/.test(lateLines()[0]), "no value in the line");
+assert.equal(await sent(SIG + "&uid=0123abcd&z=1"), plainUrl + "&z=1", "only the uid goes");
+assert.equal(lateLines().length, 1, "said once");
+const early = "&a_bogus=x&uid=0123abcd&uifid=abc&timestamp=1&x-secsdk-web-signature=s";
+assert.ok((await sent(early)).endsWith(early), "a uid before the signature stays");
+assert.ok((await sent("&uid=0123abcd")).endsWith("&uid=0123abcd"), "no signature: untouched");
+sdkTail = SIG; await B.reset();
+B.stLateUid("bare"); await B.get(POST, { sec_user_id: "s" });
+assert.match(opened[opened.length - 1], /x-secsdk-web-signature=s&uid=/, "bare: put there and left");
+B.stLateUid("fix"); await B.get(POST, { sec_user_id: "s" });
+assert.equal(opened[opened.length - 1], plainUrl, "fix: put there and dropped");
+B.stLateUid(""); sdkTail = ""; await B.reset();
+
 console.log("✓ bridge: rebuild rejects in-flight (GET re-sent, POST not), Argus not counted, Argus line names params, a pass says once what was added, offline page is not ready, Uifid Not Found → carry uifid before signing, " +
-  "globalThis patched before the SDK, frame errors logged, offline page names its ERR_ code, added params beyond the whitelist\n  " +
+  "globalThis patched before the SDK, frame errors logged, offline page names its ERR_ code, added params beyond the whitelist, a uid after the signature dropped\n  " +
   line + "\n  " + passed[0] + "\n  " + gtLines()[0] + "\n  " + errLines[0] + "\n  " + mixLine);

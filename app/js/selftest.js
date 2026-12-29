@@ -21,6 +21,7 @@
     }
     function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
     function st() { return Player.state(); }
+    var jxPos = -1;                 // 精选里刚才放的是第几条（从 0 数）
     function check(name, ok, detail) {
         steps++;
         if (!ok) { fails++; }
@@ -392,11 +393,12 @@
                 });
             }).then(function () { return switchStep("精选里下一条", KEY.DOWN); })
               .then(function () {
-                key(KEY.RETURN);                     // 回到网格，焦点在刚才放的那条（第三张，最右边那一列）
+                jxPos = window.__app.pos();          // 通常是第三张；那条放不了会跳到再下一条（2026-12-29 CDN 15 秒没给字节，焦点就该在第四张）
+                key(KEY.RETURN);                     // 回到网格，焦点在刚才放的那条
                 return wait(800);
             }).then(function () {
                 var g = Grid.state() || {};
-                check("返回键回到精选网格、焦点跟着刚才那条", window.__app.view() === "grid" && g.sel === 2, "视图=" + window.__app.view() + "，焦点 #" + g.sel);
+                check("返回键回到精选网格、焦点跟着刚才那条", window.__app.view() === "grid" && jxPos >= 2 && g.sel === jxPos, "视图=" + window.__app.view() + "，焦点 #" + g.sel + "，刚才放的 #" + jxPos);
                 /* 直播在精选左边（2026-10-22）：第三张往左两下到最左边那一列，再左就是直播。<video> 不直接放 m3u8，走 mpegts.js 放 FLV（H.265）。 */
                 var before = st().id;
                 key(KEY.LEFT); key(KEY.LEFT); key(KEY.LEFT);
@@ -1529,7 +1531,45 @@
         });
     }
 
-    var MODES = {globalthis: gtRun, uifid: uifidRun,wakeupdate: wakeRun, livecodec: liveCodecRun, tall: tallRun, abseek: abSeek, soak: soak, qr: qrOnly, diag: diagRun, ab: ab, seek: seekRun, author: authorOnly, grid: gridRun, cold: coldRun, probe: probeRun, me: meRun, mix: mixRun, like: likeRun};
+    /* --lateuid（2026-12-29）：签名 SDK 有时把 uid 接在签名后面（bridge.js 的 fixLateUid），作品列表、选集就 403 Sign Invalid。什么时候接在后面
+     * 由不得我们，所以装：在签名后面补一个 uid。
+     *   1. 补了不去掉：要被拦成 Sign Invalid —— 日志里的样子；
+     *   2. 补了照常去掉：要放行、有作品；
+     *   3. 不补：照旧放行。 */
+    function lateRun() {
+        Log.report("SELFTEST", "开始 --lateuid");
+        function ask() {
+            var it = window.__app.current() || {};
+            return Bridge.get("/aweme/v1/web/aweme/post/", {
+                sec_user_id: it.secUid || "", max_cursor: "0", locate_query: "false", show_live_replay_strategy: "1", need_time_list: "1",
+                time_list_query: "0", whale_cut_token: "", cut_version: "1", count: "18", publish_video_strategy_type: "2"
+            }).then(function (j) { return {ok: true, n: (j.aweme_list || []).length, added: Bridge.lastAdded()}; },
+                    function (e) { return {ok: false, why: e.message, added: Bridge.lastAdded()}; });
+        }
+        function said(r) { return (r.ok ? "放行，" + r.n + " 条" : r.why) + "；加上的参数[" + r.added.join(",") + "]"; }
+        return waitShown("", 40000).then(function () { return wait(4000); }).then(function () {
+            Bridge.stLateUid("bare");
+            return ask();
+        }).then(function (r) {
+            check("签名后面多一个 uid：作品列表被拦成 Sign Invalid（装出日志里的样子）", !r.ok && /Sign Invalid/.test(r.why), said(r));
+            Bridge.stLateUid("fix");
+            return wait(3000).then(ask);
+        }).then(function (r) {
+            check("同样多一个 uid，照常去掉：放行、有作品", r.ok && r.n > 0 && r.added.lastIndexOf("uid") < r.added.indexOf("x-secsdk-web-signature"), said(r));
+            Bridge.stLateUid("");
+            return wait(3000).then(ask);
+        }).then(function (r) {
+            check("不多 uid 的：照旧放行", r.ok && r.n > 0, said(r));
+        }).then(function () {
+            Bridge.stLateUid("");
+            Log.report("SELFTEST", fails ? "结束，" + fails + "/" + steps + " 步失败" : "结束，全部通过（" + steps + " 步）");
+        }, function (e) {
+            Bridge.stLateUid("");
+            Log.report("SELFTEST", "中止：" + e.message + "（" + fails + "/" + steps + " 步失败）");
+        });
+    }
+
+    var MODES = {lateuid: lateRun, globalthis: gtRun, uifid: uifidRun,wakeupdate: wakeRun, livecodec: liveCodecRun, tall: tallRun, abseek: abSeek, soak: soak, qr: qrOnly, diag: diagRun, ab: ab, seek: seekRun, author: authorOnly, grid: gridRun, cold: coldRun, probe: probeRun, me: meRun, mix: mixRun, like: likeRun};
     if (SELFTEST === "mse" || SELFTEST === "splice" || SELFTEST === "livemse") { return; }   // js/msespike.js 自己跑
     window.addEventListener("load", function () { setTimeout(MODES[SELFTEST] || run, 500); });
 })();
