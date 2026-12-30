@@ -34,12 +34,19 @@ var Mse = (function () {
      * （2026-09-30）。整个请求另有 TOTAL_MS 的上限。 */
     var IDLE_MS = 15000, TOTAL_MS = 120000;
     var CHUNK = 2097152;
+    /* 预热备好之后接着取到第二个关键帧（moov 之后最多这么多）。2026-12-30 JA8M-NTQC（Tizen 6.0）：预热 1.5MB 常常不到一个 GOP（6–7 秒），
+     * 切过去续取时 pump 要从第一个关键帧重放，盖住正在放的那几秒 —— 这台的解码器就停了（readyState=1，前方缓冲十几秒，
+     * 不会自己好）：第一个 GOP 没取完的 60 次切换停了 15 次，取完的 81 次停了 1 次。取到第二个关键帧，重放就从它开始，在播放头前面。 */
+    var HEAD_GOP = 5242880;
+    /* 还是停住了（有缓冲、readyState<3、播放头不走）：这么久之后原地 seek 一次，再不走跳到下一个关键帧。看门狗 12 秒才跳下一条。 */
+    var NUDGE_MS = [1500, 4000], NUDGE_AHEAD = 3;
     var AHEAD = 30, BEHIND = 20, KEEP_HEAD = 8;
 
     var el = null, ms = null, sb = null, fam = null, openP = null;
     var items = {}, slots = [], cur = null, clock = 0, showGen = 0;
     var bad = {};                  // id → 为什么放不了。拆管线也留着，免得每次重建都再试一遍
     var q = {video: [], audio: []}, running = {video: null, audio: null}, last = {video: null, audio: null};
+    var unders = 0;                       // 重放盖住播放头的次数，自测 --stuck 读
     var endedSent = false, quotaHits = 0, noRangeTold = false, gapJumps = 0;
     var lastSeek = "";                    // 最近一次跳转离前一个关键帧多远，自测 --seek 读
     var ops = [], lastT = -1, stallFrom = 0, stallTold = false, showAt = 0;   // 停顿诊断：最近 3 秒的队列操作
@@ -283,7 +290,9 @@ var Mse = (function () {
             } else if (e.replay[kind]) {
                 var parts = e.replay[kind], buf = concat(parts);
                 e.replay[kind] = null;
-                trace("重放 " + kind + " 槽" + e.slot + " " + parts.length + " 段");
+                var under = kind === "video" && e === cur && e.gopAt >= 0 && e.base + e.gopAt <= el.currentTime + 0.1;
+                if (under) { unders++; }
+                trace("重放 " + kind + " 槽" + e.slot + " " + parts.length + " 段" + (under ? "（盖住播放头）" : ""));
                 s.appendBuffer(buf);
                 e.appends = (e.appends || 0) + 1;
                 e.replays++;
@@ -294,7 +303,7 @@ var Mse = (function () {
                 s.appendBuffer(op.buf);
                 e.appends = (e.appends || 0) + 1;
                 /* 这一条最后一个 GOP 里 append 过的段：从含关键帧的那段起。音频每帧都是关键帧，只留一段。 */
-                if (op.sync) { e.gop[kind] = [op.buf]; } else { e.gop[kind].push(op.buf); }
+                if (op.sync) { e.gop[kind] = [op.buf]; if (kind === "video") { e.gopAt = op.syncAt; } } else { e.gop[kind].push(op.buf); }
             }
             q[kind].shift();
             running[kind] = op;
@@ -326,7 +335,7 @@ var Mse = (function () {
             if (!items.hasOwnProperty(id)) { continue; }
             var e = items[id];
             if (e === cur) {
-                if (t - 5 > e.base + KEEP_HEAD) { ops.push({remove: [e.base + KEEP_HEAD, t - 5]}); }
+                if (t - 5 > e.base + headOf(e)) { ops.push({remove: [e.base + headOf(e), t - 5]}); }
             } else if (e.slot >= 0) {
                 ops.push({remove: [e.base + 3, e.base + SLOT]});
                 e.trimmed = true;
@@ -504,9 +513,10 @@ var Mse = (function () {
         f.onSegment = function (id, kind, buf, sampleNum) {
             if (e.dead) { return; }
             var smp = f.getTrackById(id).samples, from = e.segFrom[id] || 0, sync = false;
-            for (var i = from; i < sampleNum && !sync; i++) { sync = !!smp[i].is_sync; }
+            var syncAt = -1;
+            for (var i = from; i < sampleNum && !sync; i++) { if (smp[i].is_sync) { sync = true; syncAt = smp[i].cts / smp[i].timescale; } }
             e.segFrom[id] = sampleNum;
-            enqueue(kind, {e: e, buf: buf, gen: e.gen, sync0: !!(smp[from] && smp[from].is_sync), sync: sync});
+            enqueue(kind, {e: e, buf: buf, gen: e.gen, sync0: !!(smp[from] && smp[from].is_sync), sync: sync, syncAt: syncAt});
             if (CAN_FRAME && kind === "video" && from === 0 && !e.now && !e.key0 && !e.frame) {     // 现取的那条不解，不留
                 try { var s0 = f.getSample(f.getTrackById(id), 0); if (s0 && s0.data && s0.is_sync) { e.key0 = new Uint8Array(s0.data); } } catch (x) {}
             }
@@ -532,7 +542,7 @@ var Mse = (function () {
         if (e) { e.usedAt = ++clock; return e.ready; }
         e = items[item.id] = {id: item.id, item: item, src: Feed.urlOf(item), slot: -1, base: 0, pending: 0, waiters: [], gen: 0, usedAt: ++clock, urgent: !!now,
                               next: 0, size: 0, done: false, dead: false, xhr: null, t0: Date.now(), now: !!now,
-                              segFrom: {}, gop: {video: [], audio: []}, replay: {video: null, audio: null}, replays: 0, replayBytes: 0};
+                              segFrom: {}, gop: {video: [], audio: []}, gopAt: -1, replay: {video: null, audio: null}, replays: 0, replayBytes: 0, nudges: 0, ext: false};
         var head = now ? HEAD_NOW : HEAD;
         e.ready = open().then(function () {
             return get(e, e.src, 0, FIRST - 1);
@@ -577,7 +587,7 @@ var Mse = (function () {
               (e.firstGet ? "，第一段 首字节 " + e.firstGet.ttfb + "ms 共 " + e.firstGet.ms + "ms " + e.firstGet.host : "") +
               " | " + gopStat(keysOf(e)) + " | 槽里 " + slotRanges(e) +
               (e.replays ? "，重放 " + e.replays + " 次 " + mb(e.replayBytes) : "") + " | " + Diag.priv(item.desc.slice(0, 12)));
-            if (!e.now) { whenQuiet(e).then(function () { decodeFirst(e); }); }
+            if (!e.now) { whenQuiet(e).then(function () { decodeFirst(e); }); extend(e); }
             return e;
         });
         e.ready.catch(function (err) {
@@ -585,6 +595,41 @@ var Mse = (function () {
             if (!e.dead) { drop(e); }
         });
         return e.ready;
+    }
+
+    /* 第二个关键帧：{t: 秒, end: 含它的那个分段在文件里到哪}。只有一个关键帧、还没解析出来的回 null。
+     * 分段 30 个样本一切（onInfo），要整段都到了 mp4box 才吐出来。 */
+    function key2Of(e) {
+        if (e.key2 !== undefined) { return e.key2; }
+        if (!e.info || !e.mp4) { return null; }
+        var smp = e.mp4.getTrackById(e.tid.video).samples, i = 1;
+        while (i < smp.length && !smp[i].is_sync) { i++; }
+        if (i >= smp.length) { return (e.key2 = null); }
+        var z = smp[Math.min(smp.length, (Math.floor(i / 30) + 1) * 30) - 1];
+        return (e.key2 = {t: smp[i].cts / smp[i].timescale, end: z.offset + z.size});
+    }
+    /* 开头要取到文件的哪里，重放才不会盖住播放头：第二个关键帧；整条只有一个关键帧的（几秒的短片）要整条。 */
+    function headEnd(e) { var k = key2Of(e); return k ? k.end : e.size; }
+    /* 备好之后接着取到第二个关键帧（见 HEAD_GOP）。「备好」不等它；取的时候切过去了就让它取完（ext 挡着 pumpNet，别两头一起喂），
+     * 没取成就算了，切过去照旧续取。 */
+    function extend(e) {
+        if (e.dead || e.done || e === cur || e.xhr || !e.info) { return; }
+        var end = headEnd(e), from = e.next, g = e.gen;
+        if (end <= from || end > HEAD_GOP + e.moov) { return; }
+        e.ext = true;
+        var over = function () { e.ext = false; if (e === cur) { pumpNet(); } };
+        get(e, e.url, from, Math.min(e.size, end) - 1).then(function (r) {
+            return whenQuiet({}).then(function () {
+                if (e.dead || g !== e.gen || e.next !== from) { return; }
+                feed(e, r.buf, from);
+            });
+        }).then(over, over);
+    }
+    /* 切走之后留多少秒开头：至少到第二个关键帧后面一点 —— 切回来从「留下的末尾」之前的关键帧续取，那个关键帧要是第一个，又盖住播放头。 */
+    function headOf(e) {
+        var k = key2Of(e);
+        if (!k) { return e.info && e.dur < 20 ? e.dur + 1 : KEEP_HEAD; }      // 只有一个关键帧的短片整条留着
+        return k.t < 20 ? Math.max(KEEP_HEAD, k.t + 1.5) : KEEP_HEAD;
     }
 
     /* 让 mp4box 从 t（秒，相对这条）之前的关键帧重新出分段，下一次续取从它要的字节开始。 */
@@ -600,6 +645,7 @@ var Mse = (function () {
         /* seek 之前攒了一半的分段扔掉，seek 之后的第一段从关键帧开始，不和之前的样本拼在一起。 */
         e.mp4.fragmentedTracks.forEach(function (ft) { ft.segmentStream = null; e.segFrom[ft.id] = ft.trak.nextSample; });
         e.gop = {video: [], audio: []};
+        e.gopAt = -1;
         e.replay = {video: null, audio: null};
         e.mp4.processSamples(false);
     }
@@ -607,7 +653,7 @@ var Mse = (function () {
     /* 正在放的那条：缓冲领先不到 AHEAD 秒就往后续取。 */
     function pumpNet() {
         var e = cur;
-        if (!e || e.dead || e.done || e.xhr || !e.info || e.gaveUp || Date.now() < (e.retryAt || 0) || Date.now() < (e.holdNet || 0)) { return; }
+        if (!e || e.dead || e.done || e.xhr || e.ext || !e.info || e.gaveUp || Date.now() < (e.retryAt || 0) || Date.now() < (e.holdNet || 0)) { return; }
         var r = rangeAt(el.currentTime);
         if (r && r.end - el.currentTime > AHEAD) { return; }
         if (q.video.length > 30) { return; }
@@ -659,8 +705,9 @@ var Mse = (function () {
         e.trimmed = true;
         setTimeout(function () {
             if (e === cur || e.dead || !sb) { return; }
-            enqueue("video", {remove: [e.base + KEEP_HEAD, e.base + SLOT]});
-            enqueue("audio", {remove: [e.base + KEEP_HEAD, e.base + SLOT]});
+            var keep = headOf(e);
+            enqueue("video", {remove: [e.base + keep, e.base + SLOT]});
+            enqueue("audio", {remove: [e.base + keep, e.base + SLOT]});
         }, 1000);
     }
 
@@ -690,13 +737,29 @@ var Mse = (function () {
         return true;
     }
 
+    /* 解码器停住了：前方有缓冲、readyState 掉到 3 以下、播放头不走，也不是在 seek。原地 seek 让它从关键帧重来；还不走就跳到下一个关键帧。
+     * readyState 3、4 的不碰：那是解不了这么大的画面（player.js 的 wideStuck）或者刚要开始放。 */
+    function nudge(e, t, ms) {
+        if (e.nudges >= NUDGE_MS.length || ms < NUDGE_MS[e.nudges] || el.readyState >= 3) { return; }
+        var r = rangeAt(t);
+        if (!r || r.end - t < NUDGE_AHEAD) { return; }
+        var to = t, ks;
+        if (e.nudges) {
+            ks = keysOf(e).filter(function (k) { return e.base + k > t + 0.1 && e.base + k < r.end - 1; });
+            to = ks.length ? e.base + ks[0] + 0.01 : t + 0.1;
+        }
+        e.nudges++;
+        R("解码器停住了，第 " + e.nudges + " 次重接：" + (t - e.base).toFixed(2) + " → " + (to - e.base).toFixed(2) + "，" + stallState(e));
+        el.currentTime = to;
+    }
+
     /* 心跳：续取、清掉播放头后面的、判断放完。 */
     function stallState(e) {
         var r = rangeAt(el.currentTime);
         return "t=" + (el.currentTime - e.base).toFixed(2) + " 前方缓冲 " + (r ? (r.end - el.currentTime).toFixed(2) : "0") + "s 槽里 " + slotRanges(e) + " readyState=" + el.readyState +
                " seeking=" + el.seeking + " | 续取 " + (e.done ? "取完了" : e.xhr ? "在途 " + (Date.now() - e.xhrAt) + "ms（要 " + mb(e.xhrWant) + "）" : e.gaveUp ? "放弃了" : "没在取") +
                "，上一块 " + (e.lastFetch || "-") + "，已取到 " + mb(e.next) + "/" + mb(e.size) + " | 队列 " + q.video.length + "/" + q.audio.length +
-               " | 重放 " + e.replays + " 次 " + mb(e.replayBytes);
+               " | 重放 " + e.replays + " 次 " + mb(e.replayBytes) + (key2Of(e) ? "，第二个关键帧 " + key2Of(e).t.toFixed(1) + "s" : "") + (e.nudges ? "，重接过 " + e.nudges + " 次" : "");
     }
     function stallReport(ms, e) {
         var from = Date.now() - ms - 1500, seen = {}, order = [];
@@ -721,15 +784,15 @@ var Mse = (function () {
                 stallTold = true;
                 R("卡住了：切过来 " + (stallFrom - showAt) + "ms 后开始，" + stallState(e));
             }
-            if (now - stallFrom >= 500 && !el.seeking) { jumpGap(e, t); }
+            if (now - stallFrom >= 500 && !el.seeking && !jumpGap(e, t)) { nudge(e, t, now - stallFrom); }
         } else {
             if (stallFrom && now - stallFrom >= 700) { stallReport(now - stallFrom, e); }
             stallFrom = 0;
             lastT = t;
         }
-        if (t - BEHIND > (e.cutTo || e.base + KEEP_HEAD) + 15) {
-            enqueue("video", {remove: [e.base + KEEP_HEAD, t - BEHIND]});
-            enqueue("audio", {remove: [e.base + KEEP_HEAD, t - BEHIND]});
+        if (t - BEHIND > (e.cutTo || e.base + headOf(e)) + 15) {
+            enqueue("video", {remove: [e.base + headOf(e), t - BEHIND]});
+            enqueue("audio", {remove: [e.base + headOf(e), t - BEHIND]});
             e.cutTo = t - BEHIND;
         }
         /* 放完：字节都取完、都 append 了，播放头走到槽里最后一段缓冲的末尾。不拿 dur 硬比 —— 视频轨
@@ -758,6 +821,11 @@ var Mse = (function () {
         /* 这一条的流多大、什么编码（moov 解析过才有）：{w, h, codec}，没有回 null。 */
         dimsOf: function (item) { var e = items[item.id]; return e && e.vh ? {w: e.vw, h: e.vh, codec: e.vcodec || ""} : null; },
         attached: function () { return !!ms; },
+        /* 自测 --stuck：这一条第二个关键帧在几秒、开头取到它没有、重接过几次；本次会话重放盖住播放头几次。 */
+        headInfo: function (item) {
+            var e = items[item.id], k = e && key2Of(e);
+            return {ready: !!(e && e.prepMs), k2: k ? k.t : -1, far: !!(e && e.info && headEnd(e) > HEAD_GOP + e.moov), got: !!(e && e.info && (e.done || e.next >= headEnd(e))), ext: !!(e && e.ext), nudges: e ? e.nudges : 0, unders: unders};
+        },
         /* "槽里有" / "在途" / "" —— 「到画面」那行用。 */
         /* 这一条到现在收到的字节（播放器看门狗用：等数据的时候字节还在来就不算卡）。 */
         fetched: function (item) {
@@ -844,6 +912,12 @@ var Mse = (function () {
                     R("切过去的这一条还没 append 过，槽" + e.slot + "里的缓冲（" + slotRanges(e) + "）是别的条目留下的，重新取 | " + Diag.priv((item.desc || "").slice(0, 12)));
                     r = null;
                     if (first >= 0 && !t) { target = e.base; }
+                }
+                /* 整条都还在槽里：不用再取，也别从第一个关键帧重来一遍 */
+                if (e.trimmed && r && first >= 0 && r.start <= first && r.end >= e.base + e.dur - 0.3) {
+                    e.trimmed = false;
+                    e.next = e.size;
+                    e.done = true;
                 }
                 if (e.trimmed || !r) {
                     resync(e, (r ? r.end : target) - e.base);

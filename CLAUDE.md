@@ -185,6 +185,7 @@ node tools/login-verify.mjs              # 扫码登录扫了码之后那一段�
 zsh tools/deploy.sh --uifid              # 装成 Tizen 5.5（签名 SDK 看不见 UIFID_TEMP）：作品列表被拦成 Uifid Not Found → 学到自己带、签名前带上 uifid 放行（2 步，20 秒），见「作者主页」
 zsh tools/deploy.sh --globalthis         # 框里删掉 globalThis（Tizen 5.5 没有它）：不补 → Uifid Not Found，自己带 uifid → Signature Not Found，补上 → 放行、SDK 自己加了 timestamp 和签名（3 步，约 40 秒），见「作者主页」
 zsh tools/deploy.sh --lateuid            # 签名后面多一个 uid：不去掉 → Sign Invalid，去掉 → 放行（3 步，约 30 秒），见「作者主页」
+zsh tools/deploy.sh --stuck              # 预热取到第二个关键帧、重放不盖住播放头、解码器停住（装的）自己接上（5 步，约 2 分钟）
 zsh tools/deploy.sh --locked             # 抖音不给播放地址的短剧：说清楚、跳过，连着五条停下、不说成网络问题（4 步，约 1 分钟）
 zsh tools/deploy.sh --livecodec          # 假装问询说高的 H.265 不行 / H.265 解码失败 / 什么都解不了：直播挑档、降档、停下来说解不了（4 步，约 2 分钟），见「直播的 H.265」
 node tools/live-verify.mjs               # 直播挑档、降档、mpegts 出错时不当场拆的离线验证（deploy、release 都卡着它）
@@ -517,6 +518,12 @@ MediaSource 状态、元素 readyState / networkState / error、src 还是不是
 - 修法（`pump` 里的 replay）：换到另一条的数据时，要是这一段不从关键帧开始，先重放这条最后一个 GOP 里已经
   append 过的段。重放开头的帧照样被丢到关键帧为止，但那些本来就在缓冲里；从关键帧起的帧和已有的重叠、
   替换成一样的。修好后一轮 17 步里重放 1 次 0.7MB，各槽缓冲都是连续的一段。
+- **重放不能盖住播放头**（2026-12-30，诊断日志 JA8M-NTQC，俄罗斯 Tizen 6.0）：预热 1.5MB 常常不到一个 GOP（6–7 秒），切过去续取时要从
+  第一个关键帧重放，正好盖住正在放的那几秒。这台的解码器就停了：t≈1 秒、readyState=1、前方缓冲十几秒、不会自己好，观众只能切走。
+  第一个 GOP 没取完的 60 次切换停了 15 次，取完的 81 次停了 1 次；别的电视几乎没有。现在：备好之后接着取到第二个关键帧（`extend`，
+  moov 之后最多 5MB；只有一个关键帧的短片取整条），「备好」不等它；切走留的开头也至少到第二个关键帧（`headOf`），整条还在槽里的切回来不重取。
+  还是停住（有缓冲、readyState<3、不在 seek）：1.5 秒原地 seek，4 秒跳到下一个关键帧（`nudge`，日志「解码器停住了，第 N 次重接」）。
+  **seek 在那台电视上救不救得回来还不知道**，看它更新后的日志。自测 `--stuck`（停住是装的）；`HEAD_GOP` 改成负数再跑就能看到「盖住播放头」。
 - 切走的那条马上停续取、作废队列里还没 append 的段（`gen`），少交错一次。
 - 保险：播放头停在一段缓冲的末尾、同一个槽 10 秒内还有下一段，就跳过去并报「跳过缺口」。修好之后没触发过
   —— **真出现了说明还有别的缺口来源，别当正常。**

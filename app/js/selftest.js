@@ -1626,7 +1626,74 @@
         });
     }
 
-    var MODES = {lateuid: lateRun, globalthis: gtRun, uifid: uifidRun,wakeupdate: wakeRun, livecodec: liveCodecRun, tall: tallRun, locked: lockedRun, abseek: abSeek, soak: soak, qr: qrOnly, diag: diagRun, ab: ab, seek: seekRun, author: authorOnly, grid: gridRun, cold: coldRun, probe: probeRun, me: meRun, mix: mixRun, like: likeRun};
+    /* --stuck：重放盖住播放头（2026-12-30 JA8M-NTQC，见 mse.js 的 HEAD_GOP）。预热取没取到第二个关键帧、连着往下切和往回切有没有一次
+     * 重放盖住播放头；再把「解码器停住」装出来（读 currentTime / readyState 的地方换成停住的值，seek 一次就松开），看会不会自己接上。
+     * 这台电视上解码器本来不停，停住是装的：只证明判得出、seek 得动。 */
+    function stuckRun() {
+        Log.report("SELFTEST", "开始 --stuck");
+        var v = document.getElementById("va"), base = 0;
+        function f() { return window.__app.feedNow(); }
+        function info(it) { return Mse.headInfo(it); }
+        function nextReady() {
+            return waitFor(function () { var it = f().peekNext(), i = it && info(it); return it && (it.live || (i.ready && !i.ext)); }, 20000);
+        }
+        function hop(n, code, seen) {
+            if (!n) { return Promise.resolve(seen); }
+            return nextReady().then(function () {
+                var it = f().peek(code === KEY.DOWN ? 1 : -1), i = it && !it.live ? info(it) : null, prev = st().id;
+                if (i) { seen.push({k2: i.k2, got: i.got, far: i.far, ready: i.ready}); }
+                key(code);
+                return waitShown(prev, 20000).then(function () { return wait(4500); });
+            }).then(function () { return hop(n - 1, code, seen); });
+        }
+        /* need：要 seek 几次才松开 */
+        function freeze(need) {
+            var P = HTMLMediaElement.prototype, ct = Object.getOwnPropertyDescriptor(P, "currentTime"), at = ct.get.call(v), n = 0, to = [];
+            Object.defineProperty(v, "readyState", {configurable: true, get: function () { return 1; }});
+            Object.defineProperty(v, "currentTime", {configurable: true, get: function () { return at; }, set: function (x) {
+                to.push(+(x - at).toFixed(2));
+                if (++n >= need) { delete v.readyState; delete v.currentTime; ct.set.call(v, x); }
+            }});
+            return {to: to, at: at, off: function () { delete v.readyState; delete v.currentTime; }};
+        }
+        /* 找一条前方缓冲够的（不是直播、离放完还远） */
+        function settle(tries) {
+            var s = st();
+            if (tries <= 0 || (s.engine === "mse" && s.dur - s.t > 14 && s.buffered - s.t > 8 && !s.paused)) { return Promise.resolve(); }
+            return (s.dur - s.t > 14 ? wait(1500) : (key(KEY.DOWN), waitShown(s.id, 20000).then(function () { return wait(2500); }))).then(function () { return settle(tries - 1); });
+        }
+        function thaw(need, name) {
+            return settle(12).then(function () {
+                var id = st().id, fz = freeze(need), t0 = Date.now();
+                return waitFor(function () { return fz.to.length >= need; }, 9000).then(function (ms) {
+                    fz.off();
+                    return wait(2500).then(function () {
+                        var s = st(), went = v.currentTime - fz.at - fz.to[need - 1];
+                        check(name, ms >= 0 && s.id === id && went > 1, "第 " + need + " 次 seek 在 " + ms + "ms，seek 到 " + fz.to.join(" / ") + "（相对停住的地方），之后 2.5 秒走了 " + went.toFixed(1) + "s，readyState=" + v.readyState);
+                    });
+                });
+            });
+        }
+        return waitShown("", 40000).then(function (ms) {
+            if (ms < 0) { throw new Error("启动就没出画面"); }
+            return wait(2000);
+        }).then(function () { base = Mse.headInfo({}).unders; return hop(6, KEY.DOWN, []); }).then(function (seen) {
+            var bad = seen.filter(function (x) { return x.ready && !x.got && !x.far; }), un = Mse.headInfo({}).unders - base;
+            check("预热取到第二个关键帧", seen.length > 0 && !bad.length, seen.map(function (x) { return x.k2.toFixed(1) + (x.got ? "✓" : x.far ? "太远" : x.ready ? "✗" : "没备好"); }).join(" "));
+            check("往下切 6 条：重放没有盖住播放头", un === 0, un + " 次");
+            base = Mse.headInfo({}).unders;
+            return hop(3, KEY.UP, []);
+        }).then(function () {
+            var un = Mse.headInfo({}).unders - base;
+            check("往回切 3 条：重放没有盖住播放头", un === 0, un + " 次");
+            return thaw(1, "解码器停住：原地 seek 接上");
+        }).then(function () {
+            key(KEY.DOWN);
+            return wait(4000).then(function () { return thaw(2, "原地 seek 没用：跳到下一个关键帧接上"); });
+        }).then(function () { Log.report("SELFTEST", fails ? "结束，" + fails + "/" + steps + " 步失败" : "结束，全部通过（" + steps + " 步）"); }, function (e) { Log.report("SELFTEST", "中止：" + (e && e.message)); });
+    }
+
+    var MODES = {stuck: stuckRun, lateuid: lateRun, globalthis: gtRun, uifid: uifidRun,wakeupdate: wakeRun, livecodec: liveCodecRun, tall: tallRun, locked: lockedRun, abseek: abSeek, soak: soak, qr: qrOnly, diag: diagRun, ab: ab, seek: seekRun, author: authorOnly, grid: gridRun, cold: coldRun, probe: probeRun, me: meRun, mix: mixRun, like: likeRun};
     if (SELFTEST === "mse" || SELFTEST === "splice" || SELFTEST === "livemse") { return; }   // js/msespike.js 自己跑
     window.addEventListener("load", function () { setTimeout(MODES[SELFTEST] || run, 500); });
 })();
