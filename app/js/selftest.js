@@ -1268,7 +1268,8 @@
             key(KEY.DOWN);
             return waitShown(before, 15000).then(function () {
                 var it = window.__app.current() || {};
-                if (!it.live && it.h && it.w * Math.min(1080, it.h) / it.h > 1920) { return it; }    // 1080p 那档宽过 1920
+                /* 1080p 那档宽过 1920；流也得真有那么宽 —— 2026-12-30 一条标 3840x1920 的，下来的流只有 1440x720，本来就不该触发 */
+                if (!it.live && it.h && it.w * Math.min(1080, it.h) / it.h > 1920 && (st().vw > 1920 || Feed.h264Cap())) { return it; }
                 return tries > 1 ? nextWide(tries - 1) : null;
             });
         }
@@ -1295,7 +1296,7 @@
         }
         return waitShown("", 40000).then(function (ms) {
             if (ms < 0) { throw new Error("启动就没出画面"); }
-            Feed.stTall("learn");
+            Feed.stTall("1440");           // 放成过 1440 高的也要学（2026-12-30，QRHP-7G6K）
             Player.stFailTall(true);
             return portraitStep("竖屏片解码失败 → 学到上限、这一条矮一档放起来", true);
         }).then(function () {
@@ -1309,6 +1310,62 @@
         }, function (e) {
             Player.stFailTall(false);
             Feed.stTall(false);
+            Log.report("SELFTEST", "中止：" + e.message + "（" + fails + "/" + steps + " 步失败）");
+        });
+    }
+
+    /* --locked（2026-12-30）：TYMV-Q5HB 观看历史里连着五条短剧，跳转接口一律 404（四条要付费或看广告解锁，一条没标），屏幕上说「可能是网络问题」。
+     * 把那五条插到下一条的位置，对着真服务器走：第一条要说清楚、跳过，后面还是能放的那条要放起来；再把五条都插进去，要停下、不提网络、不当出事。 */
+    function lockedRun() {
+        Log.report("SELFTEST", "开始 --locked");
+        var FIVE = [["7710221999758511400", "v0d00fg10000dc03c5fog65pfqed9pk0", 1080, 1920],
+                     ["7709485296349433129", "v0d033g10000dbupg6vog65hosh3jes0", 720, 1280],
+                     ["7710222071376170280", "v0d00fg10000dc03c9vog65pfqeda14g", 1080, 1920],
+                     ["7710222001000041764", "v0300fg10000dc03c6vog65o874s2lr0", 1080, 1920],
+                     ["7710221909513800994", "v0d00fg10000dc03bvvog65v1ka5fs60", 1080, 1920]];
+        var said = [], incidents = [], real = Diag.incident, tw = null;
+        function toastText() { var t = document.getElementById("toast"); return t ? t.textContent : ""; }
+        function insert(list) {
+            var f = window.__app.feedNow();
+            list.forEach(function (x, i) {
+                f.all().splice(f.position() + 1 + i, 0, {id: x[0], uri: x[1], url: "", w: x[2], h: x[3], dur: 40000, desc: "自测：" + x[0].slice(-4), author: "自测", gated: true});
+            });
+        }
+        function until(fn, ms) { return waitFor(fn, ms); }
+        return waitShown("", 40000).then(function (ms) {
+            if (ms < 0) { throw new Error("启动就没出画面"); }
+            Diag.incident = function (m) { incidents.push(m); };
+            tw = setInterval(function () { var t = toastText(); if (t && said[said.length - 1] !== t) { said.push(t); } }, 100);
+            var after = window.__app.feedNow().peekNext();
+            insert(FIVE.slice(0, 1));
+            key(KEY.DOWN);
+            return until(function () { return after && st().id === after.id && st().shown; }, 30000).then(function (ms2) {
+                check("要解锁的短剧：说清楚、跳过，下一条放起来", ms2 >= 0 && said.join("|").indexOf("解锁，跳到下一条") >= 0 && said.join("|").indexOf("网络") < 0,
+                      ms2 + "ms，屏幕上说过「" + said.join("」「") + "」");
+                return wait(3000);
+            });
+        }).then(function () {
+            said = [];
+            insert(FIVE);
+            key(KEY.DOWN);
+            return until(function () { return said.join("|").indexOf("连着几条") >= 0; }, 45000);
+        }).then(function (ms) {
+            check("连着五条都不给地址：停下来说清楚，不提网络、不当出事", ms >= 0 && said.join("|").indexOf("网络") < 0 && !incidents.length,
+                  ms + "ms，屏幕上说过「" + said.join("」「") + "」，出事 " + incidents.length + " 次" + (incidents.length ? "：" + incidents.join("；") : ""));
+            check("没标付费的那条说的是没给地址", said.join("|").indexOf("抖音没给这条的播放地址") >= 0, "第 2 条没标");
+            var before = st().id;
+            key(KEY.DOWN);
+            return waitShown(before, 25000);
+        }).then(function (ms) {
+            /* 前面几秒日志密，收集器那边每秒只收一行，紧接着报会被限速丢掉（2026-12-30 电视上丢过这两行） */
+            return wait(8000).then(function () { check("停下之后按下键接着往下，能放", ms >= 0 && st().shown, ms + "ms"); });
+        }).then(function () {
+            clearInterval(tw);
+            Diag.incident = real;
+            Log.report("SELFTEST", fails ? "结束，" + fails + "/" + steps + " 步失败" : "结束，全部通过（" + steps + " 步）");
+        }, function (e) {
+            clearInterval(tw);
+            Diag.incident = real;
             Log.report("SELFTEST", "中止：" + e.message + "（" + fails + "/" + steps + " 步失败）");
         });
     }
@@ -1569,7 +1626,7 @@
         });
     }
 
-    var MODES = {lateuid: lateRun, globalthis: gtRun, uifid: uifidRun,wakeupdate: wakeRun, livecodec: liveCodecRun, tall: tallRun, abseek: abSeek, soak: soak, qr: qrOnly, diag: diagRun, ab: ab, seek: seekRun, author: authorOnly, grid: gridRun, cold: coldRun, probe: probeRun, me: meRun, mix: mixRun, like: likeRun};
+    var MODES = {lateuid: lateRun, globalthis: gtRun, uifid: uifidRun,wakeupdate: wakeRun, livecodec: liveCodecRun, tall: tallRun, locked: lockedRun, abseek: abSeek, soak: soak, qr: qrOnly, diag: diagRun, ab: ab, seek: seekRun, author: authorOnly, grid: gridRun, cold: coldRun, probe: probeRun, me: meRun, mix: mixRun, like: likeRun};
     if (SELFTEST === "mse" || SELFTEST === "splice" || SELFTEST === "livemse") { return; }   // js/msespike.js 自己跑
     window.addEventListener("load", function () { setTimeout(MODES[SELFTEST] || run, 500); });
 })();

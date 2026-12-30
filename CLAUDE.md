@@ -185,6 +185,7 @@ node tools/login-verify.mjs              # 扫码登录扫了码之后那一段�
 zsh tools/deploy.sh --uifid              # 装成 Tizen 5.5（签名 SDK 看不见 UIFID_TEMP）：作品列表被拦成 Uifid Not Found → 学到自己带、签名前带上 uifid 放行（2 步，20 秒），见「作者主页」
 zsh tools/deploy.sh --globalthis         # 框里删掉 globalThis（Tizen 5.5 没有它）：不补 → Uifid Not Found，自己带 uifid → Signature Not Found，补上 → 放行、SDK 自己加了 timestamp 和签名（3 步，约 40 秒），见「作者主页」
 zsh tools/deploy.sh --lateuid            # 签名后面多一个 uid：不去掉 → Sign Invalid，去掉 → 放行（3 步，约 30 秒），见「作者主页」
+zsh tools/deploy.sh --locked             # 抖音不给播放地址的短剧：说清楚、跳过，连着五条停下、不说成网络问题（4 步，约 1 分钟）
 zsh tools/deploy.sh --livecodec          # 假装问询说高的 H.265 不行 / H.265 解码失败 / 什么都解不了：直播挑档、降档、停下来说解不了（4 步，约 2 分钟），见「直播的 H.265」
 node tools/live-verify.mjs               # 直播挑档、降档、mpegts 出错时不当场拆的离线验证（deploy、release 都卡着它）
 node tools/bridge-verify.mjs             # 签名桥离线验证：重建时在途的请求、Argus 的 403、放行时加了哪些参数、Uifid Not Found 学到自己带 uifid、框里补 globalThis、框里脚本出错、断网页的 ERR_（deploy、release 都卡着它）
@@ -987,6 +988,10 @@ MediaMSEError 是 mpegts 在 appendMediaSegment 里同步发出来的，`failFlv
   （localStorage，30 天后作废重测），这一条立刻矮一档重放（「到画面」那行带 `·矮一档 档=540p`），**不算管线坏**（一条竖屏片曾把整场
   会话赶去 src）。高过 1088 的 H.264 出画面后走了 2 秒 = 放成过，以后不再学（参考机第一条竖屏就放成了）。**不拿「到画面」当放成**：
   那台 Tizen 6.5 上竖屏片先报了到画面（播放头挪了一点），紧接着才解码失败。日志：「这台电视的 H.264 解码器放不了 1920 高的画面」。
+- **记的是放成过多高，不是放没放成过**（2026-12-30，1.4.20）：QRHP-7G6K（Tizen 6.5）放成过一条 1080x1440，旧版就当它多高都行、从此不学；
+  每条 1080x1920 都在 MSE 里报错 3，三次之后整场改走 src，横屏片也跟着放不了（src 129 次失败 26 次，MSE 15 次 1 次；失败的那 8 条从开发机都取得到）。
+  现在 `dy.h264tall` 存放成过的最大高度，比它高的失败照样学；上限记着那次失败的流有多高，放成过那么高才作废；旧版存的 "1" 当没放成过。
+  启动那行 `解码:` 多了「放成过 N 高」。`--tall` 第 1 步装成只放成过 1440 高的；`h264cap-verify` 加了 3 项（改之前的代码都不过）。
 - **不能事先问**：启动那行 `解码:` 用 Tizen 的扩展写法（`isTypeSupported('…; width=1080; height=1920')`，Shaka 在 Tizen 上就这么问）
   问了几种尺寸 —— **参考机答 avc1 1080x1920=否，可它放得了**。拿它判会把好电视也降档；先攒别的电视的答案。
 - **还没做**：竖屏片在这些电视上要 H.265 的话就不用降档（直播的 H.265 竖屏放得了），可点播的 H.265 地址怎么要、MSE 那条路认不认，
@@ -1002,8 +1007,19 @@ MediaMSEError 是 mpegts 在 appendMediaSegment 里同步发出来的，`failFlv
   不在等数据」就当解不了（`player.js` 的 `wideStuck`）：学到上限、拆掉 MSE 重建、这一条矮一档重放，日志
   「这台电视的 H.264 解码器放不了 2538 宽的画面（出画面后播放头 12 秒没走，前方缓冲 13.9s，readyState=3）：以后竖屏片高不过 1088、横屏片宽不过 1920，这一条要 720p 重放」。
   走过一段再停的、缓冲不够的、H.265 的、放成过高的电视（tallOk）照旧报卡住。元素报错 3 / 4 的那条路（`tallFailed`）也认宽。启动那行 `解码:` 写
-  「H.264 上限 高 1088、宽 1920」。`node tools/h264cap-verify.mjs`（假 MSE、假时钟，9 项，改之前的代码 3 项不过）。`--tall` 加了第 3 步：
+  「H.264 上限 高 1088、宽 1920」。`node tools/h264cap-verify.mjs`（假 MSE、假时钟，12 项）。`--tall` 加了第 3 步：
   1080p 那档宽过 1920 的横屏片假装卡在第一帧（`stFailTall` 直接停元素），要学到上限、这一条矮一档放起来。**电视上还没跑过。**
+
+## 抖音不给播放地址的短剧（2026-12-30，1.4.20）
+
+TYMV-Q5HB（Tizen 5.5）观看历史里连着五条短剧，跳转接口 `/aweme/v1/play/` 一律 404（`跳转接口没跳走 application/json 0B`），屏幕上说「可能是网络问题」。
+开发机上问是一样的（各档都 404）；四条的单条详情 `charge_info.is_charge_content` 是 true（「购买后可看」、看广告解锁），一条没标、原因不明。
+- **付费标记只有单条详情里有**，列表（作者作品）里没有这个字段；列表里看得出的是 `play_addr.url_list` 没有 `www.douyin.com` 那一个（`gated`），
+  但没标的那条在详情里有它、照样 404。所以不提前拦，真的 404 了才问一次详情（`Feed.refusedWhy`，签名桥好了之后最多等 3 秒，一共 8 秒；没问到的日志写「没问到」）。
+- 屏幕：要解锁的「这条要在抖音 App 里付费或看广告解锁，跳到下一条」，没标的「抖音没给这条的播放地址，跳到下一条」。不算进「连续好几条放不了」、不问网络；
+  连着五条就停下，其中有要解锁的不当出事，全是没标的才传日志。src 那条路看不见 404，只认 `gated` 又报 code 4 的。
+- **列表里给的签名直链取得到整集，刻意不用**：那等于绕过人家的付费。
+- `zsh tools/deploy.sh --locked`（4 步，用的就是那五条，对着真服务器）。
 
 ## 诊断日志（2026-10-21，用户要求，照搬 bilibili）
 

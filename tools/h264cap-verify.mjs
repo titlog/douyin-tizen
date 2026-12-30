@@ -23,7 +23,7 @@ async function t(name, fn) {
 const flush = () => new Promise((r) => setImmediate(r));
 
 /* 一台假电视：feed.js + player.js；MSE 用假的（show 回一个槽），时钟和看门狗的心跳由测试推 */
-function television({ cap = false, dims = { vw: 2538, vh: 1080, vcodec: "avc1.640032" }, ahead = 13.9 } = {}) {
+function television({ cap = false, dims = { vw: 2538, vh: 1080, vcodec: "avc1.640032" }, ahead = 13.9, saved = {} } = {}) {
   const logs = [], errors = [], shows = [], timers = [];
   let clock = 1_000_000;
   class FakeDate extends Date { static now() { return clock; } }
@@ -39,8 +39,8 @@ function television({ cap = false, dims = { vw: 2538, vh: 1080, vcodec: "avc1.64
     load() {}
   }
   const el = new Video();
-  const store = new Map();
-  let slot = 0, detached = 0;
+  const store = new Map(Object.entries(saved));
+  let slot = 0, detached = 0, dimsNow = null;
   const sandbox = {
     console, JSON, Math, Date: FakeDate, String, Number, Object, Array, RegExp, Error, Promise, isFinite, parseInt, encodeURIComponent, decodeURIComponent,
     setTimeout: (f, ms) => { const h = setTimeout(f, Math.min(ms, 5)); h.unref(); return h; }, clearTimeout,
@@ -55,7 +55,7 @@ function television({ cap = false, dims = { vw: 2538, vh: 1080, vcodec: "avc1.64
     Mse: {
       SLOT: 20000, init() {}, on() {}, usable: () => true, whyBad: () => "", fetched: () => 5.9e6, pending: () => "", status: () => "槽里有",
       detach() { detached++; }, frameOf: () => ({ canvas: null }),
-      dimsOf: () => null,
+      dimsOf: () => dimsNow,
       aheadEnd: () => el.currentTime + ahead,
       show(it, startAt) {
         slot++;
@@ -78,7 +78,7 @@ function television({ cap = false, dims = { vw: 2538, vh: 1080, vcodec: "avc1.64
   sandbox.Player.on("error", (why) => errors.push(why));
   const watchdog = timers.find((x) => x.ms === 1000);
   return {
-    Feed: sandbox.Feed, Player: sandbox.Player, el, logs, errors, shows, detached: () => detached,
+    Feed: sandbox.Feed, Player: sandbox.Player, el, logs, errors, shows, detached: () => detached, dims: (d) => { dimsNow = d; },
     /* 时间往前走 ms，每秒一次看门狗心跳 */
     async run(ms) { for (let s = 0; s < ms; s += 1000) { clock += 1000; watchdog.f(); await flush(); } },
     /* 出画面：播放头挪一点点（shown 靠 tick 看到它走过 target） */
@@ -191,6 +191,47 @@ await t("已经放成过高的（tallOk）的电视：宽片卡住不学上限�
   await tv.run(16000);
   assert.deepEqual(tv.errors, ["卡住"]);
   assert.equal(tv.Feed.h264Cap(), 0);
+});
+
+/* 2026-12-30，QRHP-7G6K（Tizen 6.5）：放成过一条 1080x1440 就当多高都行，每条 1080x1920 都报错 3，三次之后整场改走 src */
+await t("只放成过 1440 高的：1920 高的失败照样学到上限，不高于 1440 的不学", async () => {
+  const tv = television();
+  assert.ok(!tv.Feed.h264Played(1440));
+  assert.equal(tv.Feed.h264Failed(1440, 1080), false, "放成过这么高的");
+  assert.equal(tv.Feed.h264Failed(1920, 1080), true);
+  assert.equal(tv.Feed.ratioOf({ w: 1080, h: 1920, uri: "u" }), "540p");
+  assert.equal(tv.Feed.h264Tall(1920), false);
+  assert.equal(tv.Feed.h264Tall(1440), true);
+  assert.equal(tv.Feed.h264Played(1500), false, "够不着上次失败的高度：上限留着");
+  assert.equal(tv.Feed.h264Cap(), 1088);
+  assert.equal(tv.Feed.h264Played(1920), true, "1920 高的放成了：上限作废");
+  assert.equal(tv.Feed.h264Cap(), 0);
+  assert.equal(tv.Feed.h264Failed(2560, 1440), false, "放成过 1920 高的什么都不学");
+});
+
+await t("只放成过 1440 高的：1080x1920 在 MSE 里元素报错 3 → 当场矮一档重放，不算管线坏、不改走 src", async () => {
+  const tv = television({ dims: { vw: 1080, vh: 1920, vcodec: "avc1.640032" } });
+  tv.Feed.h264Played(1440);
+  tv.dims({ w: 1080, h: 1920, codec: "avc1.640032" });
+  tv.Player.play({ id: "t1", uri: "v3", w: 1080, h: 1920, desc: "编的", author: "编的" }, "下键", 0);
+  await flush();
+  await tv.picture();
+  tv.el.error = { code: 3, message: "" };
+  tv.el.fire("error");
+  await flush();
+  assert.deepEqual(tv.errors, [], tv.logs.join("\n"));
+  assert.equal(tv.shows.map((s) => s.ratio).join(" → "), "1080p → 540p", tv.logs.join("\n"));
+  assert.ok(!tv.logs.some((l) => /管线坏了/.test(l)), tv.logs.join("\n"));
+});
+
+await t("旧版存的 \"1\"（放成过、不知多高）：当没放成过；存着的上限和高度重开还在", async () => {
+  const a = television({ saved: { "dy.h264tall": "1" } });
+  assert.equal(a.Feed.h264Failed(1920, 1080), true);
+  const b = television({ saved: { "dy.h264tall": "1440", "dy.h264cap": JSON.stringify({ h: 1088, f: 1920, at: 1_000_000 }) } });
+  assert.equal(b.Feed.h264Cap(), 1088);
+  assert.equal(b.Feed.h264Best(), 1440);
+  const c = television({ saved: { "dy.h264tall": "1920", "dy.h264cap": JSON.stringify({ h: 1088, at: 1_000_000 }) } });
+  assert.equal(c.Feed.h264Cap(), 0);
 });
 
 console.log(failures ? failures + " 项失败" : "全部通过");

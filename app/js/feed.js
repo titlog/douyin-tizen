@@ -153,13 +153,17 @@ var Feed = (function () {
      * 整条 5.9MB 都在缓冲里、readyState=3、没有报错（宽过 1920 的 H.264 在 Tizen 9 / 10 上照常放）。上限当成 1920x1088 这个框：
      * 有上限时横屏片挑宽不过 CAP_W 的最高一档；宽的卡在第一帧也能学到上限（player.js 的 wideStuck）。 */
     var CAP_KEY = "dy.h264cap", TALL_OK_KEY = "dy.h264tall", CAP = 1088, CAP_W = 1920, CAP_DAYS = 30;
-    var capH = 0, tallOk = false, stSaved;
+    /* **放成过多高**（2026-12-30，原来只记「放成过高的」是或否）。QRHP-7G6K（Tizen 6.5）放成过一条 1080x1440，就当它多高都行，从此不再学：
+     * 每条 1080x1920 都在 MSE 里元素报错 3，三次之后整场改走 src，连横屏片也跟着放不了（src 129 次失败 26 次，MSE 15 次 1 次）。
+     * 现在记放成过的最大高度，比它高的失败照样学。旧版存的 "1" 不知道是多高，当没放成过，放一条就补上。放成过 1920 高的什么都不用学。 */
+    var tallH = 0, capH = 0, capF = 0, stSaved, FULL = 1920;      // capF：学到上限那次失败的流有多高，放成过这么高的上限才作废
     function loadCap() {
-        capH = 0;
+        capH = capF = 0;
         try {
-            tallOk = localStorage.getItem(TALL_OK_KEY) === "1";
+            tallH = +localStorage.getItem(TALL_OK_KEY) || 0;
+            if (!(tallH > CAP)) { tallH = 0; }
             var c = JSON.parse(localStorage.getItem(CAP_KEY) || "null");
-            if (c && !tallOk && Date.now() - c.at < CAP_DAYS * 86400000) { capH = c.h; }
+            if (c && tallH < (c.f || FULL) && Date.now() - c.at < CAP_DAYS * 86400000) { capH = c.h; capF = c.f || FULL; }
             else if (c) { localStorage.removeItem(CAP_KEY); }
         } catch (e) {}
     }
@@ -228,6 +232,8 @@ var Feed = (function () {
             coverKind: best ? best[0] : "",
             uri: v.play_addr.uri,
             url: playUrl(v.play_addr.uri),
+            /* 列表里没给 www.douyin.com 那个跳转地址：要付费 / 看广告解锁的短剧是这样，跳转接口对它们一律 404（2026-12-30） */
+            gated: !(v.play_addr.url_list || []).some(function (u) { return /^https?:\/\/www\.douyin\.com\//.test(u); }),
             w: v.width || 0,
             h: v.height || 0,
             dur: v.duration || 0,
@@ -540,27 +546,46 @@ var Feed = (function () {
         fromAweme: function (a) { return normalise(a, []); },
         watchedReport: watchedReport,
         /* 放这一条用的地址：点播按这台电视的 H.264 上限挑档（条目里的 url 是 1080p 那档，缓存里的旧条目也一样）。 */
+        /* 跳转接口不给地址的那条，是不是要在抖音里付费或看广告解锁（2026-12-30，TYMV-Q5HB）。列表里没有这个标记，只有单条详情有 charge_info；
+         * 所以真的放不了才问一次。回 "paid"、""（没标），问不到回 "?"。
+         * 签名桥好了才开始数 3 秒：开机先放缓存，桥要两三秒才好，一起数的话还没问就到点了（2026-12-30 电视上撞到）。一共最多 8 秒。 */
+        refusedWhy: function (it) {
+            return new Promise(function (ok) {
+                setTimeout(function () { ok("?"); }, 8000);
+                Bridge.ready().then(function () { setTimeout(function () { ok("?"); }, 3000); }, function () { ok("?"); });
+                Bridge.get("/aweme/v1/web/aweme/detail/", {aweme_id: it.id}).then(function (j) {
+                    var c = j && j.aweme_detail && j.aweme_detail.charge_info;
+                    ok(c && c.is_charge_content && !c.has_paid ? "paid" : j && j.aweme_detail ? "" : "?");
+                }).catch(function () { ok("?"); });
+            });
+        },
         urlOf: function (it) { return it.live || !it.uri ? it.url : playUrl(it.uri, ratioFor(it)); },
         ratioOf: function (it) { return it.live || !it.uri ? "" : ratioFor(it); },
         h264Cap: function () { return capH; },
-        /* 这台电视放成过高过 1088 的 H.264：直播挑档时，高过 1088 的 H.264 那一档只在放成过时才挑。 */
-        h264Tall: function () { return tallOk; },
+        /* 这台电视放成过这么高的 H.264（1920 封顶）：直播挑档时，高过 1088 的 H.264 那一档只在放成过时才挑。 */
+        h264Tall: function (h) { return tallH >= Math.min(h || FULL, FULL); },
         /* 一条 w x h 的 H.264 流解码失败（高过 1088，或宽过 1920）。这一下学到了上限就回 true（调用方用矮一档重放这一条）。 */
         h264Failed: function (h, w) {
-            if (capH || tallOk || !(h > CAP || w > CAP_W)) { return false; }
+            if (capH || !(h > CAP || w > CAP_W)) { return false; }
+            var f = h > CAP ? Math.min(h, FULL) : FULL;       // 只是宽：放成过 1920 高的才不学
+            if (tallH >= f) { return false; }
             capH = CAP;
-            try { localStorage.setItem(CAP_KEY, JSON.stringify({h: CAP, at: Date.now()})); } catch (e) {}
+            capF = f;
+            try { localStorage.setItem(CAP_KEY, JSON.stringify({h: CAP, f: f, at: Date.now()})); } catch (e) {}
             return true;
         },
-        /* 一条 h 高的 H.264 流出画面了：这台电视放得了，上限作废、以后不再学。 */
+        /* 一条 h 高的 H.264 流放成了：记下来，以后不高于它的不学；够得着上次失败的高度，上限作废（回 true）。 */
         h264Played: function (h) {
-            if (tallOk || !(h > CAP)) { return; }
-            tallOk = true;
-            capH = 0;
-            try { localStorage.setItem(TALL_OK_KEY, "1"); localStorage.removeItem(CAP_KEY); } catch (e) {}
+            if (!(h > CAP) || h <= tallH) { return false; }
+            tallH = h;
+            var lifted = capH > 0 && h >= capF;
+            if (lifted) { capH = capF = 0; }
+            try { localStorage.setItem(TALL_OK_KEY, String(h)); if (lifted) { localStorage.removeItem(CAP_KEY); } } catch (e) {}
+            return lifted;
         },
+        h264Best: function () { return tallH; },
         /* 自测 --tall：参考机放得了高的，假装没放成过（"learn"，配合 Player 假装解不了），或者假装已经学到了（"cap"）；
-         * false 回到存着的状态（参考机存着「放成过」，测试里学到的上限随之作废）。 */
+         * "1440" 是只放成过 1440 高的（QRHP-7G6K）；false 回到存着的状态（参考机存着「放成过」，测试里学到的上限随之作废）。 */
         stTall: function (mode) {
             try {
                 if (mode && stSaved === undefined) { stSaved = localStorage.getItem(CAP_KEY); }
@@ -569,7 +594,7 @@ var Feed = (function () {
                     stSaved = undefined;
                 }
             } catch (e) {}
-            if (mode) { tallOk = false; capH = mode === "cap" ? CAP : 0; return; }
+            if (mode) { tallH = mode === "1440" ? 1440 : 0; capH = mode === "cap" ? CAP : 0; capF = capH ? FULL : 0; return; }
             loadCap();
         },
         clearCache: function () {

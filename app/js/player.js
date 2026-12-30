@@ -65,7 +65,7 @@ var Player = (function () {
     var warm = {};             // item.id → {state: "在途"|"好了"|"失败", url, ms, bytes}
     /* H.264 高度上限（feed.js 的 h264Cap）：这一条出画面时的播放头，走过 2 秒才算放成（-1 = 已经算过 / 还没出画面）。
      * 不拿「到画面」当放成：10-27 那台 Tizen 6.5 上，竖屏片先报了到画面（播放头挪了一点），紧接着才解码失败。 */
-    var playedFrom = -1, tallOk = false, shownAt = 0;
+    var playedFrom = -1, shownAt = 0;
     var stFailTall = false;    // 自测 --tall：参考机解得了高的，假装解不了
     /* 上一次离开直播：{at, secs}。点播出错的那几行带上「几秒前离开直播、在那个直播间待了多久」（2026-11-20 一台电视看了 42 分钟直播，
      * 回来点播一条都解不了，再进直播又好了 —— 一个样本，先让下一份日志分得开）。 */
@@ -170,7 +170,7 @@ var Player = (function () {
             var s = ss[i], ok = false;
             if (tried[s.q]) { continue; }
             if (s.codec === "h265") { ok = s.w > 0 && s.h < liveBad.h265 && askHevc(s.w, s.h); }
-            else if (s.codec === "h264") { ok = s.h < liveBad.h264 && (s.h <= 1088 || Feed.h264Tall()); }
+            else if (s.codec === "h264") { ok = s.h < liveBad.h264 && (s.h <= 1088 || Feed.h264Tall(s.h)); }
             if (ok) { return {s: s, skipped: skipped}; }
             skipped.push(s.q);
         }
@@ -465,14 +465,12 @@ var Player = (function () {
         play(it, note + "·矮一档", t);
         return true;
     }
-    /* 这一条放成了（出画面后走了 2 秒）：高过 1088 的 H.264 放成过一次，这台电视就不用矮一档。 */
+    /* 这一条放成了（出画面后走了 2 秒）：高过 1088 的 H.264 记下放成过多高（feed.js 的 tallH）。 */
     function tallPlayed() {
-        if (tallOk || !item || item.live || engine === "flv") { return; }
+        if (!item || item.live || engine === "flv") { return; }
         var d = engine === "mse" && mseE ? {h: mseE.vh, codec: mseE.vcodec || ""} : {h: el.videoHeight, codec: Mse.whyBad(item)};
         if (/hev1|hvc1|hevc/i.test(d.codec) || !(d.h > 1088)) { return; }
-        tallOk = true;
-        if (Feed.h264Cap()) { Log.report("播放", "高 " + d.h + " 的 H.264 放成了：这台电视的上限作废"); }
-        Feed.h264Played(d.h);
+        if (Feed.h264Played(d.h)) { Log.report("播放", "高 " + d.h + " 的 H.264 放成了：这台电视的上限作废"); }
     }
 
     function playSrc(it, startAt) {
@@ -645,7 +643,7 @@ var Player = (function () {
             try {
                 var ask = function (c, w, h) { return MediaSource.isTypeSupported("video/mp4; codecs=\"" + c + "\"" + (w ? "; width=" + w + "; height=" + h : "")) ? "是" : "否"; };
                 hevcNo = ask("hev1.1.6.L120.90", 1080, 1920) === "否";
-                Log.report("解码", "H.264 上限 " + (Feed.h264Cap() ? "高 " + Feed.h264Cap() + "、宽 1920" : "无") + "；尺寸问询 avc1 1920x1080=" + ask("avc1.640028", 1920, 1080) + " 1080x1920=" +
+                Log.report("解码", "H.264 上限 " + (Feed.h264Cap() ? "高 " + Feed.h264Cap() + "、宽 1920" : "无") + (Feed.h264Best() ? "，放成过 " + Feed.h264Best() + " 高" : "") + "；尺寸问询 avc1 1920x1080=" + ask("avc1.640028", 1920, 1080) + " 1080x1920=" +
                            ask("avc1.640028", 1080, 1920) + " 540x960=" + ask("avc1.64001f", 540, 960) + "，hev1 1080x1920=" + (hevcNo ? "否" : "是") +
                            " 720x1280=" + ask("hev1.1.6.L120.90", 720, 1280) + " 540x960=" + ask("hev1.1.6.L120.90", 540, 960) + " 1920x1080=" + ask("hev1.1.6.L120.90", 1920, 1080) +
                            " 不带尺寸=" + ask("hev1.1.6.L120.90") + "，hvc1 1080x1920=" + ask("hvc1.1.6.L120.90", 1080, 1920) + (hevcNo ? "：直播按尺寸挑档" : ""));
@@ -781,7 +779,7 @@ var Player = (function () {
         /* 自测 --ab：预热的 moov 补取和不补取轮换。 */
         setMoovAB: function (on) { moovAB = !!on; },
         /* 自测 --tall：高过 1088 的 H.264 一到画面就当它解码失败（配合 Feed.stTall("learn")）。 */
-        stFailTall: function (on) { stFailTall = !!on; if (on) { tallOk = false; } },
+        stFailTall: function (on) { stFailTall = !!on; },
         /* 自测 --livecodec：参考机的问询答 hev1 1080x1920=是、什么都解得了，所以假装（见 stLive 那行注释）。"narrow" 和 "" 把这次运行学到的
          * 挑档限制清掉，"nohevc" / "none" 接着上一步学到的。 */
         stLive: function (mode) {

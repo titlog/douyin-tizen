@@ -1108,15 +1108,40 @@
     Player.on("ended", function () { next("播完"); });
     Player.on("progress", function (t, d) {
         var it = current();
-        if (okFrom && it && it.id === okFrom.id && t - okFrom.t >= 2) { okFrom = null; errorsInRow = 0; decodeInRow = 0; stallWaits = 0; stallInRow = 0; stallAsked = false; }
+        if (okFrom && it && it.id === okFrom.id && t - okFrom.t >= 2) { okFrom = null; errorsInRow = 0; refusedInRow = 0; refusedPaid = 0; decodeInRow = 0; stallWaits = 0; stallInRow = 0; stallAsked = false; }
         if (it && it.live) { return; }             // 那一行是「直播中 · N 人在看」，没有进度
         if (d && Player.state().id === watching.id) { watching.frac = Math.max(watching.frac, t / d); }
         if (d) { $("bar").style.width = (t / d * 100).toFixed(2) + "%"; }
         $("time").textContent = d ? clock(t) + " / " + clock(d) : "";
     });
+    /* 抖音没给播放地址的（2026-12-30，TYMV-Q5HB）：观看历史里连着五条短剧，跳转接口一律 404，屏幕上说「可能是网络问题」—— 其实要在抖音里
+     * 付费或看广告解锁。这种不算网络的事：说清楚、跳过，连着五条就停下；全是没标付费的才当出事传（不知道为什么，要看日志）。
+     * 跳转接口的 404 只有 MSE 那条路看得见；src 只有一个 code 4，列表里没给跳转地址的（gated）才算。 */
+    var refusedInRow = 0, refusedPaid = 0;
+    function isRefused(why, it) { return !!it && !it.live && (/HTTP 404（\S+ 跳转接口没跳走/.test(why) || (!!it.gated && why === "video error 4")); }
+    function onRefused(why, it) {
+        var f0 = feed(), n = ++refusedInRow;
+        Feed.refusedWhy(it).then(function (ans) {
+            var kind = ans === "paid";
+            if (kind) { refusedPaid++; }
+            Log.report("播放", "抖音没给播放地址（" + why + "），连续第 " + n + " 条，" + (kind ? "要付费或看广告解锁" : ans === "?" ? "没问到是不是要付费" : "没标付费，原因不明") + " | " + it.id + " " + Diag.priv(it.desc.slice(0, 16)));
+            if (view !== "feed" || feed() !== f0 || f0.current() !== it) { return; }      // 等回答的时候观众自己走了
+            if (n >= 5) {
+                var paid = refusedPaid;
+                refusedInRow = refusedPaid = 0;
+                Player.stop();
+                if (paid) { toast("连着几条都要在抖音 App 里付费或看广告解锁，电视上放不了。按下键接着往下", 8000); }
+                else { trouble("连着几条抖音都没给播放地址。按下键接着往下", 8000); }
+                return;
+            }
+            toast(kind ? "这条要在抖音 App 里付费或看广告解锁，跳到下一条" : "抖音没给这条的播放地址，跳到下一条", 3000);
+            setTimeout(function () { if (view === "feed" && feed() === f0 && f0.current() === it) { next("出错跳过"); } }, 1500);
+        });
+    }
     Player.on("error", function (why) {
         if (view !== "feed") { return; }
         okFrom = null;
+        if (isRefused(why, feed().current())) { onRefused(why, feed().current()); return; }
         errorsInRow++;
         decodeInRow = /^直播：(解不了|元素报错 [34]|mpegts MediaError)/.test(why) ? decodeInRow + 1 : 0;
         stallInRow = STALL_RE.test(why) ? stallInRow + 1 : 0;
