@@ -14,6 +14,7 @@ for a in "$@"; do
     --selftest) SELFTEST=true ;;
     --soak) SELFTEST='"soak"' ;;
     --qr) SELFTEST='"qr"' ;;
+    --mem) SELFTEST='"mem"' ;;      # 扫码页占多少内存、先拆掉视频管线省多少、回到视频要多久（7 步，约 2 分钟）
     --uifid) SELFTEST='"uifid"' ;;    # 装成 Tizen 5.5（签名 SDK 看不见 UIFID_TEMP）：作品列表被拦成 Uifid Not Found → 学到自己带、签名前带上 uifid 放行（2 步，20 秒）
     --globalthis) SELFTEST='"globalthis"' ;;  # 框里删掉 globalThis（Tizen 5.5 没有它）：不补 → Uifid Not Found / 自己带 uifid → Signature Not Found；补上 → 放行、SDK 自己加签名（3 步，约 40 秒）
     --lateuid) SELFTEST='"lateuid"' ;;  # 签名 SDK 把 uid 接在签名后面：不去掉 → Sign Invalid；去掉 → 放行（3 步，约 30 秒）

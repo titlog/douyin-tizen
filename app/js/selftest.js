@@ -1693,7 +1693,59 @@
         }).then(function () { Log.report("SELFTEST", fails ? "结束，" + fails + "/" + steps + " 步失败" : "结束，全部通过（" + steps + " 步）"); }, function (e) { Log.report("SELFTEST", "中止：" + (e && e.message)); });
     }
 
-    var MODES = {stuck: stuckRun, lateuid: lateRun, globalthis: gtRun, uifid: uifidRun,wakeupdate: wakeRun, livecodec: liveCodecRun, tall: tallRun, locked: lockedRun, abseek: abSeek, soak: soak, qr: qrOnly, diag: diagRun, ab: ab, seek: seekRun, author: authorOnly, grid: gridRun, cold: coldRun, probe: probeRun, me: meRun, mix: mixRun, like: likeRun};
+    /* --mem（2026-12-31）：扫码页占多少内存、先拆掉视频管线省下多少、回到视频要多久。同一轮里先照旧进一次，再当作内存紧进一次。
+     * 看的是整台电视剩多少（getAvailableMemory），别的应用也在动，差个十几 MB 是正常的。 */
+    function memRun() {
+        var base = 0, A = {}, B = {};
+        function free() { return Diag.mem(); }
+        function low(ms) { var m = Infinity, t0 = Date.now(); function p() { m = Math.min(m, free()); return Date.now() - t0 >= ms ? Promise.resolve(m) : wait(250).then(p); } return p(); }
+        function downs(n) { if (!n) { return wait(3000); } key(KEY.DOWN); return wait(2500).then(function () { return downs(n - 1); }); }
+        function visit(o, name) {
+            o.before = free();
+            viaTabs(KEY.RIGHT);
+            return wait(600).then(function () {
+                if (window.__app.view() !== "login") { window.__app.stLogin(); }      // 登录着的电视
+                return wait(150);
+            }).then(function () {
+                o.torn = !document.getElementById("va").getAttribute("src");
+                o.after = free();
+                return waitQr(40000);
+            }).then(function (ms) { o.qr = ms; return low(12000); }).then(function (m) {
+                o.min = m; o.end = free();
+                var r = JSON.parse(localStorage.getItem(Diag._test.K_RUN) || "{}");
+                o.w = r.w;
+                Log.report("SELFTEST", name + "：进来前剩 " + o.before + "MB，0.7 秒后 " + o.after + "MB，二维码 " + qrText(o.qr) + "，之后 12 秒最低 " + o.min + "MB、最后 " + o.end + "MB（比进来前少 " + (o.before - o.min) + "MB）");
+                var t0 = Date.now();
+                viaTabs(KEY.LEFT);
+                return waitShown("", 20000).then(function () {
+                    o.back = Date.now() - t0;
+                    var a = st().t;
+                    return wait(3000).then(function () { o.plays = st().shown && st().t > a + 1; });
+                });
+            });
+        }
+        function qrText(x) { return x >= 0 ? x + "ms 出来" : "没出来"; }
+        waitShown("", 40000).then(function () { return downs(4); }).then(function () {
+            base = free();
+            check("问得到还剩多少内存", base > 0, base + "MB");
+            return visit(A, "照旧（视频管线留着）");
+        }).then(function () {
+            check("照旧进扫码页：二维码出来了、管线留着", A.qr >= 0 && !A.torn, qrText(A.qr) + "，拆了=" + A.torn);
+            check("扫码页每秒记着：活着、内存、按键", !!A.w && A.w.last - A.w.at >= 8000 && A.w.free > 0, A.w ? "待了 " + Math.round((A.w.last - A.w.at) / 1000) + " 秒，剩 " + A.w.free + "MB，最长多隔 " + A.w.gap + "ms" : "没记");
+            check("回到视频接着放", !!A.plays, A.back + "ms");
+            return downs(3);
+        }).then(function () { window.__app.stLow(true); return visit(B, "当作内存紧（先拆掉）"); }).then(function () {
+            window.__app.stLow(false);
+            check("内存紧：先拆掉视频管线，二维码照样出来", B.qr >= 0 && B.torn, qrText(B.qr) + "，拆了=" + B.torn);
+            check("拆过之后回到视频放得起来", !!B.plays, B.back + "ms（照旧那次 " + A.back + "ms）");
+            check("离开扫码页就不记了", !(JSON.parse(localStorage.getItem(Diag._test.K_RUN) || "{}").w), "");
+            Log.report("SELFTEST", "扫码页期间最低：照旧 " + A.min + "MB（少了 " + (A.before - A.min) + "），先拆 " + B.min + "MB（少了 " + (B.before - B.min) + "）；拆掉当时多出来 " + (B.after - B.before) + "MB");
+            return downs(2);
+        }).then(function () { Log.report("SELFTEST", fails ? "结束，" + fails + "/" + steps + " 步失败" : "结束，全部通过（" + steps + " 步）"); },
+                function (e) { Log.report("SELFTEST", "中止：" + (e && e.message)); });
+    }
+
+    var MODES = {mem: memRun, stuck: stuckRun, lateuid: lateRun, globalthis: gtRun, uifid: uifidRun,wakeupdate: wakeRun, livecodec: liveCodecRun, tall: tallRun, locked: lockedRun, abseek: abSeek, soak: soak, qr: qrOnly, diag: diagRun, ab: ab, seek: seekRun, author: authorOnly, grid: gridRun, cold: coldRun, probe: probeRun, me: meRun, mix: mixRun, like: likeRun};
     if (SELFTEST === "mse" || SELFTEST === "splice" || SELFTEST === "livemse") { return; }   // js/msespike.js 自己跑
     window.addEventListener("load", function () { setTimeout(MODES[SELFTEST] || run, 500); });
 })();

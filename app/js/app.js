@@ -316,6 +316,7 @@
     }
 
     function setView(v) {
+        if (view === "login" && v !== "login") { Diag.watch(false); }
         view = v;
         Diag.touch();
         $("login").className = v === "login" ? "show" : "";
@@ -742,16 +743,30 @@
         Login.start(onLoginState);
     }
 
+    /* 内存剩得少的电视（Tizen 5.5 常常几十到一百来 MB），进扫码页先把视频管线真拆掉：官网登录页要多占约 80MB，两样一起留着，
+     * 应用十几秒就被系统杀掉（多半是，见 diag.js 的 watch；2026-12-31）。代价是回到视频要冷启动（约 2.5 秒），内存够的电视照旧留着。
+     * 拆完等一下再开登录页，让它先退出来。问不到剩多少的（-1）照旧。 */
+    var LOW_MEM = 200, LOW_WAIT = 800;
+    var stLow = false;          // 自测 --mem：当作内存紧
     function showLogin(title) {
-        Player.stop();
+        var free = Diag.mem(), low = stLow || (free >= 0 && free < LOW_MEM);
+        Player.stop(low);
+        if (low) { Log.report("login", "内存只剩 " + free + "MB" + (stLow ? "（自测当作紧）" : "") + "：先拆掉视频管线再开登录页"); }
         setView("login");
+        Diag.watch(true);
         $("login-title").textContent = title;
         loginFor = TABS[tab].key;
         loginDiag = -1;
         $("login-diag").className = loginFor === "me" ? "show" : "";
         paintLoginDiag();
-        startLogin();
+        clearTimeout(lowTimer);
+        if (!low) { startLogin(); return; }
+        $("login-msg").textContent = "正在生成二维码…";
+        $("qr").style.visibility = "hidden";
+        $("qr").parentNode.className = "qr-box";
+        lowTimer = setTimeout(function () { if (view === "login") { startLogin(); } }, LOW_WAIT);
     }
+    var lowTimer = 0;
 
     // ---------- 诊断日志（diag.js）：「我」页顶上那一排的两项，没登录时是二维码页最底下那一排，同一套字 ----------
 
@@ -1444,6 +1459,9 @@
         /* 自测 --diag 用：二维码页最底下那一排选中了哪一项。 */
         loginDiag: function () { return loginDiag; },
         /* 自测：焦点在不在顶上的标签栏。 */
-        tabFocus: function () { return tabFocus; }
+        tabFocus: function () { return tabFocus; },
+        /* 自测 --mem：当作内存紧；登录着的电视上直接开扫码页（量内存用，不扫） */
+        stLow: function (on) { stLow = !!on; },
+        stLogin: function () { showLogin("自测：量扫码页占多少内存"); }
     };
 })();

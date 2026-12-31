@@ -88,7 +88,8 @@ function television({ ua = "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.0) AppleWebKit
     }
     clock = until;
   }
-  return { Diag, sent, reported, collector, storage, advance, responder, sandbox, visible };
+  const key = (code) => (docL.keydown || []).forEach((f) => f({ keyCode: code }));
+  return { Diag, sent, reported, collector, storage, advance, responder, sandbox, visible, key };
 }
 
 const lastBody = (tv) => JSON.parse(tv.sent[tv.sent.length - 1].body);
@@ -274,6 +275,37 @@ await t("上一次按两次返回键退出 / 藏起来以后没回来 / 为了�
   a.Diag.ending("为了换上 1.4.16 重新加载");
   b = television({ storage, start: Date.UTC(2026, 9, 21, 4, 0, 2) });
   assert.equal(b.reported.find((l) => /^上一次: /.test(l)), "上一次: 为了换上 1.4.16 重新加载（feed，推荐，2 秒前，开了 0 秒）");
+});
+
+await t("死在扫码页：说待了多久、最后活着、内存剩多少、卡没卡、最后按的键；离开扫码页、切到别的应用再回来都不乱算（2026-12-31）", () => {
+  const storage = new Map();
+  let at = "feed，推荐", free = 150;
+  const a = television({ storage, where: () => at });
+  a.sandbox.tizen = { systeminfo: { getAvailableMemory: () => free * 1048576 } };
+  a.advance(20000);
+  at = "login，我，扫码页"; a.Diag.touch(); a.Diag.watch(true);
+  a.advance(3000); free = 60; a.advance(2000);
+  a.key(10009);
+  a.advance(3000); free = 18; a.advance(2000);
+  let b = television({ storage, start: Date.UTC(2026, 9, 21, 4, 2) });
+  assert.match(b.reported.find((l) => /^上一次: /.test(l)), /没正常结束.*；在扫码页待了 10 秒，最后活着 \d\d:\d\d:30，那时内存剩 18MB（进来时 150MB，最低 18MB），计时器两跳最长多隔 0\.0 秒，最后按的是返回键（最后活着之前 5 秒）$/);
+  assert.ok(a.reported.some((l) => /^login: 进扫码页 5 秒：内存剩 60MB（进来时 150MB，最低 60MB）/.test(l)), a.reported.join("\n"));
+  /* 离开了再死：不提扫码页 */
+  a.Diag.watch(false); a.advance(1000);
+  b = television({ storage, start: Date.UTC(2026, 9, 21, 4, 2) });
+  assert.ok(!/扫码页待了/.test(b.reported.find((l) => /^上一次: /.test(l))));
+  /* 切到别的应用一分钟再回来：不算卡住 */
+  a.Diag.watch(true); a.advance(4000); a.visible(false); a.advance(60000); a.visible(true); a.advance(4000);
+  assert.ok(JSON.parse(storage.get(a.Diag._test.K_RUN)).w.gap < 1000);
+});
+
+await t("问不到内存（桌面、没有这个接口）：照样记别的", () => {
+  const storage = new Map();
+  const a = television({ storage, where: () => "login，我" });
+  assert.equal(a.Diag.mem(), -1);
+  a.Diag.watch(true); a.advance(6000);
+  const b = television({ storage, start: Date.UTC(2026, 9, 21, 4, 2) });
+  assert.match(b.reported.find((l) => /^上一次: /.test(l)), /那时内存剩 问不到（进来时 问不到，最低 问不到）.*没按过键$/);
 });
 
 await t("第一次启动（没有记录）：不说「上一次」", () => {

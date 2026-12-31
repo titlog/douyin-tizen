@@ -318,6 +318,45 @@ var Diag = (function () {
         if (end !== undefined) { run.end = end; run.endAt = now(); }
         put(K_RUN, JSON.stringify(run));
     }
+    /* 整台电视还剩多少内存（MB），问不到回 -1（桌面、没有这个接口的） */
+    function mem() {
+        try { return Math.round(tizen.systeminfo.getAvailableMemory() / 1048576); } catch (e) { return -1; }
+    }
+    /* ---------------- 扫码页盯紧一点（2026-12-31） ----------------
+     *
+     * fnk8tpy8（VFPJ-JCVJ，Tizen 5.5）三次、y3rrw5dv（也是 5.5）一次：停在扫码页十几秒应用就没了，没退出、没藏起来。扫码页要在隐藏框里开
+     * 整个官网登录页，桌面上量多占约 80MB；5.5 的电视常常只剩几十到一百来 MB —— 多半是内存不够被系统杀掉。可也可能是整页卡死，或者观众
+     * 等不到码自己按住返回键关掉的，30 秒一次的心跳分不出来。在扫码页时每秒记一次：还活着、内存剩多少、定时器两跳最长隔多久、最后按的键；
+     * 每两秒写进那条小记录，下次启动的「上一次」那行说出来。离开扫码页就拿掉。 */
+    var watchTimer = null, lastKey = null, watchSkip = false;      // watchSkip：刚从别的应用切回来，那一跳隔得久不算卡
+    function watch(on) {
+        clearTimeout(watchTimer);
+        watchTimer = null;
+        if (!run) { return; }
+        if (!on) { if (run.w) { delete run.w; runTouch(); } return; }
+        var from = now(), tick = from, w = run.w = { at: from, last: from, free0: mem(), free: mem(), min: mem(), gap: 0, key: null }, n = 0;
+        put(K_RUN, JSON.stringify(run));
+        var beat = function () {
+            var t = now(), m = mem();
+            watchTimer = setTimeout(beat, 1000);
+            if (watchSkip || document.hidden) { watchSkip = false; tick = t; return; }
+            w.gap = Math.max(w.gap, t - tick - 1000);
+            tick = w.last = t;
+            w.free = m;
+            w.min = Math.min(w.min, m);
+            w.key = lastKey && lastKey.at >= from ? lastKey : null;
+            n++;
+            if (n % 2 === 0) { put(K_RUN, JSON.stringify(run)); }
+            if (n === 5 || n === 15 || n === 60) { report("login", "进扫码页 " + n + " 秒：内存剩 " + memText(m) + "（进来时 " + memText(w.free0) + "，最低 " + memText(w.min) + "），计时器两跳最长多隔 " + (w.gap / 1000).toFixed(1) + " 秒"); }
+        };
+        watchTimer = setTimeout(beat, 1000);
+    }
+    function memText(m) { return m < 0 ? "问不到" : m + "MB"; }
+    var KEYS = { 13: "确认", 37: "左", 38: "上", 39: "右", 40: "下", 10009: "返回", 10182: "退出" };
+    function watchText(w) {
+        return "；在扫码页待了 " + Math.round((w.last - w.at) / 1000) + " 秒，最后活着 " + clock(w.last) + "，那时内存剩 " + memText(w.free) + "（进来时 " + memText(w.free0) + "，最低 " + memText(w.min) +
+               "），计时器两跳最长多隔 " + (w.gap / 1000).toFixed(1) + " 秒，" + (w.key ? "最后按的是" + (KEYS[w.key.code] || "键 " + w.key.code) + "键（最后活着之前 " + Math.max(0, Math.round((w.last - w.key.at) / 1000)) + " 秒）" : "没按过键");
+    }
     function clock(t) {
         var d = new Date(t);
         return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
@@ -331,7 +370,7 @@ var Diag = (function () {
         /* 藏着的时候心跳照跑的话，「还活了」说的是藏起来之后这个进程还在多久（被系统关掉还是一直挂着） */
         if (prev.end === "藏起来") { return "藏起来以后没再回来（藏起来时在 " + where + "，" + ago(end) + up + "，藏起来之后还活了 " + secs(prev.last - end) + "）"; }
         if (prev.end) { return prev.end + "（" + where + "，" + ago(end) + up + "）"; }
-        return "没正常结束：没退出、没藏起来就没了（最后在 " + where + "，最后一次心跳 " + clock(prev.last) + "，" + ago(prev.last) + up + "）";
+        return "没正常结束：没退出、没藏起来就没了（最后在 " + where + "，最后一次心跳 " + clock(prev.last) + "，" + ago(prev.last) + up + "）" + (prev.w ? watchText(prev.w) : "");
     }
     function runStart() {
         var prev = parse(get(K_RUN));
@@ -346,9 +385,10 @@ var Diag = (function () {
         /* Tizen 多半是挂起而不是杀进程；藏起来的页面可能再也跑不到那个 15 秒的定时器。 */
         try {
             document.addEventListener("visibilitychange", function () {
-                if (document.hidden) { runTouch("藏起来"); persist(); } else { runTouch(""); }
+                if (document.hidden) { runTouch("藏起来"); persist(); } else { watchSkip = true; runTouch(""); }
             });
             window.addEventListener("pagehide", persist);
+            document.addEventListener("keydown", function (e) { lastKey = { code: e.keyCode, at: now() }; }, true);
         } catch (e) {}
     }
 
@@ -371,6 +411,8 @@ var Diag = (function () {
         },
         /* 换页、换标签时 app.js 调：记下现在在哪（下次启动「上一次」那行用） */
         touch: function () { runTouch(); },
+        mem: mem,
+        watch: watch,
         /* 自己走的（退出、为了换新版本重新加载）：写上怎么走的，马上存下这一圈 */
         ending: function (how) { runTouch(how); persist(); },
         upload: function (done) { send("在「我」里手动上传", true, done); },
@@ -390,7 +432,7 @@ var Diag = (function () {
                      lines: (load(), ring.length), sending: sending || !!settleTimer, last: last,
                      pending: !!missed() };
         },
-        _test: { NET: NET, endpoint: endpoint, ring: function () { return ring.slice(); },
+        _test: { K_RUN: K_RUN, NET: NET, endpoint: endpoint, ring: function () { return ring.slice(); },
                  SETTLE: SETTLE, AUTO_GAP: AUTO_GAP, AUTO_PER_DAY: AUTO_PER_DAY, RETRY_AFTER: RETRY_AFTER }
     };
 })();
