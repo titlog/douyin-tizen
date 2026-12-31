@@ -1,4 +1,4 @@
 {
- "manifest": "{\"version\":\"1.4.21\",\"shell\":1,\"sha256\":\"edb055b18a6d9f48a5068fc6eccbf34a74babfcb3481d593e8717765af9ff692\",\"size\":1051117,\"date\":\"2026-12-30T13:30:07.761Z\",\"urls\":[\"https://diag.titdev.nl/v1/update/douyin-tizen/bundle-1.4.21.json\",\"https://cdn.jsdelivr.net/gh/titlog/douyin-tizen@v1.4.21/update/bundle-1.4.21.json\",\"https://raw.githubusercontent.com/titlog/douyin-tizen/v1.4.21/update/bundle-1.4.21.json\"]}",
- "sig": "4Allwk1Rxt39TK/vv5nKTBYyF6aJ+M258lvjqMOWCQwOMKYRS0GXWaf8kG6aMqYfT7cIEu2tPJhuZl7x3nm6aw=="
+ "manifest": "{\"version\":\"1.4.22\",\"shell\":1,\"sha256\":\"15f77396b56fc4671cd34e3f4eede9966b9dfbbd412f0103a0cf00155f0b5ae2\",\"size\":1060257,\"date\":\"2026-12-31T14:23:19.696Z\",\"urls\":[\"https://diag.titdev.nl/v1/update/douyin-tizen/bundle-1.4.22.json\",\"https://cdn.jsdelivr.net/gh/titlog/douyin-tizen@v1.4.22/update/bundle-1.4.22.json\",\"https://raw.githubusercontent.com/titlog/douyin-tizen/v1.4.22/update/bundle-1.4.22.json\"]}",
+ "sig": "9+ywJDOJcI9OS1PqTKIZjCxrb+TgVeOFdxMzCVUBbcpvsTINkWjYGMReBl5SQgxony/5vTM6yARCmWFMLXehbA=="
 }
