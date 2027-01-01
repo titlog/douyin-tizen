@@ -182,6 +182,8 @@ node tools/update-verify.mjs             # 自动更新离线验证（deploy、r
 node tools/update-e2e.mjs                # 自动更新在桌面 Chrome 里带着 config.xml 的 CSP 走一遍（不碰抖音）
 zsh tools/deploy.sh --tall               # 假装电视的 H.264 解不了高过 1088 的画面：竖屏片学到上限、矮一档放起来；宽过 1920 的横屏片卡在第一帧也学到（3 步，约 2 分钟；推荐里 20 条没刷到宽片就记一行跳过），见「老电视的竖屏片」
 node tools/h264cap-verify.mjs            # 横屏宽不过 1920、宽片卡在第一帧学到上限的离线验证（deploy、release 都卡着它）
+zsh tools/deploy.sh --away               # 还没出画面就切到别的应用，回来不许跳过（8 步，约 4 分钟）：日志说「等着离开」时 tizen run 开别的应用、等够再开回来，见「离开的时间不算等」
+node tools/away-verify.mjs               # 同上的离线验证：真的 feed / mse / player、假时钟（deploy、release 都卡着它）
 node tools/login-verify.mjs              # 扫码登录扫了码之后那一段的离线验证：假框、假时钟（deploy、release 都卡着它）
 zsh tools/deploy.sh --uifid              # 装成 Tizen 5.5（签名 SDK 看不见 UIFID_TEMP）：作品列表被拦成 Uifid Not Found → 学到自己带、签名前带上 uifid 放行（2 步，20 秒），见「作者主页」
 zsh tools/deploy.sh --globalthis         # 框里删掉 globalThis（Tizen 5.5 没有它）：不补 → Uifid Not Found，自己带 uifid → Signature Not Found，补上 → 放行、SDK 自己加了 timestamp 和签名（3 步，约 40 秒），见「作者主页」
@@ -545,6 +547,16 @@ seek 过去之后旧数据删掉，槽里空了（t=0.02 前方缓冲 0，readyS
 数成「连续第 1、2 条」、排两个「出错跳过」，下一条一次都没试就跳过了（直播是「卡住」+ mpegts NetworkError，11-29 7dv3jmak）。现在 player.js 的
 `fail()` 一次 play（一个 `gen`）只交一次，后来的那次记一行「同一条又报了一次放不了…，不再算」，看门狗在这一条报过之后不再响；app.js 的 800ms
 「出错跳过」只在那时还停在放不了的这一条上才跳（观众自己按了键就不替他跳）。桌面测试台把视频请求全吊住：每条只算一次、只跳一次。
+
+**离开的时间不算等（2027-01-01，1.4.23，诊断日志）。** 切到别的应用时电视把这一页整个停住：计时器不跳、请求不走，回来时墙上的钟已经过去几分钟。
+g8ekhyex（Tizen 5.5）：刚打开、第一条还没出画面就离开 60 秒，回来时开头早转好了，看门狗却说「切过来 60 秒还没出画面」，当「太慢」跳过；5tfzmz2r（Tizen 9）
+离开 160 秒也跳过了（那次网络本来也不好），看门狗还比 visibilitychange 早跑一秒，在途的请求当场「120 秒没回完」。现在 `mse.js` 的 `away()` 累计离开了
+多久：藏起来的那段，加上没藏起来、两次之间却隔了 3 秒以上的那段；每次问都先结一次账，所以回来时谁先跑都对。用它的地方：
+- 看门狗的 12 秒、60 秒（player.js）、「卡住了 / 卡了 N ms」和重接（mse.js 的心跳）都减掉它；
+- 取开头（`getHead`）时离开过、请求断了 → 重新取，最多三次（刚回来网络可能还没通）：`mse: 取开头时页面离开了 N 秒，请求断了（…），第 n 次重新取`；
+  续取断了不算进「连续三次就放弃」。没离开过的失败照旧当场算放不了；
+- 「到画面」那行带「其中离开了 N 秒」—— 以前 61231ms 那种数字看着像网慢。
+验证：`node tools/away-verify.mjs`（真的 feed / mse / player，假时钟；改之前的代码 8 项里 7 项不过）、`zsh tools/deploy.sh --away`（电视上真的切走再切回来）。
 
 **离开视频页时还没备好的那一条，备好后会在「我」后面放起来（2026-12-09，诊断日志）。** w6ym9qts：从直播往右连按，路过推荐停在「我」，
 推荐那条要现取（直播拆了点播管线），4 秒后备好、`Mse.show` 照样 seek、`play()` —— 视频带着声音在扫码页后面放。`Player.stop()` 在 MSE 下只暂停、
@@ -943,6 +955,10 @@ Playwright 的 Chrome 关掉跨域检查，按 `STEPS` 派发按键、截图；`
 自己换一个台、没完没了，屏幕上只有「这条放不了」。现在**出画面后播放头走过 2 秒才清零**；连着五个都是直播解码失败（元素报错 3 / 4、
 mpegts MediaError、解不了）时说「这台电视解不了这些直播的画面，换个标签看看吧」，不说「可能是网络问题」。
 
+**mpegts 排着的检查要自己取消**（2027-01-01，1.4.23）：dy9n59gt（Tizen 10）一个直播间播完、换下一个时「Cannot read properties of null (reading
+'currentTime')」，观众看不见，当出事传了一份。播放头落到没缓冲的地方（seeking）时 mpegts 的 SeekingHandler 用 setTimeout 50ms 一次地查，满 100ms 才动手，
+`destroy()` 不取消它，到点读的元素已经是 null。桌面 Chrome 里用真的 mpegts 复现过（seek 到缓冲之外、10ms 后拆）。`stopFlv` 拆之前把它记的时刻清成 null，
+它就什么都不做；用的是 vendor 里的内部名字，换版本时 `live-verify.mjs` 会查出来。
 **mpegts 出错时不当场拆它**：三台 Tizen 5.5 传上来「未处理的 Promise 异常：Cannot read property 'notifyBufferedPositionChanged' / 'emit' of null」。
 MediaMSEError 是 mpegts 在 appendMediaSegment 里同步发出来的，`failFlv` 当场 destroy，回到它那个回调的下一句 `_loading_controller` 已经是 null；
 转封装器 `Promise.resolve().then` 排着的回调再碰已经拆掉的 `_emitter`。观众看不见，每次都当出事上传。现在 `failFlv` 记一行，拆和往下走都放到
@@ -1087,6 +1103,8 @@ TYMV-Q5HB（Tizen 5.5）观看历史里连着五条短剧，跳转接口 `/aweme
     `；在扫码页待了 10 秒，最后活着 …，那时内存剩 18MB（进来时 150MB，最低 18MB），计时器两跳最长多隔 0.0 秒，最后按的是返回键（…）`。
     内存见底 = 被杀掉；内存还多、最后按的是返回键 = 观众自己关的；两样都不是 = 卡死或者崩溃。活着的话第 5、15、60 秒各记一行 `login: 进扫码页 N 秒：内存剩 …`。
   验证：`tools/diag-verify.mjs`（两项）、`zsh tools/deploy.sh --mem`。
+  1.4.22 之后的第一批日志（2027-01-01）：jwva89a7（Tizen 6.0）剩 101–139MB，六次都先拆了管线，停在扫码页 18、16 秒，最低 71MB，没死；它等了那么久二维码也没出来
+  （计时器两跳最长隔 5–6 秒，官网登录页太重；以前的 Tizen 6.0 是 17–21 秒）。g8ekhyex（5.5）进来时剩 271MB，没拆，41 秒没死。5.5 上内存紧的还没等到。
 - **上一次是怎么结束的**（2026-12-13，1.4.16）：y3rrw5dv 里一次「新的一次启动」前面既没有「藏起来了」也没有「退出」—— 停在扫码登录页，42 秒后就是下一次启动，
   分不清崩溃、被系统杀掉还是那几行没存下来（这一圈 15 秒才存一次）。`diag.js` 在 localStorage（`dy.run.v1`）放一条小记录：启动时间、在哪（`app.js` 给的
   视图、标签 / 页、扫码页）、最后一次心跳（每 30 秒、每次 `setView`），退出（`Diag.ending("退出")`）、藏起来、为了换新版本重新加载（`update.js`）时写上；

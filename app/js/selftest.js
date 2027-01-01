@@ -1745,7 +1745,60 @@
                 function (e) { Log.report("SELFTEST", "中止：" + (e && e.message)); });
     }
 
-    var MODES = {mem: memRun, stuck: stuckRun, lateuid: lateRun, globalthis: gtRun, uifid: uifidRun,wakeupdate: wakeRun, livecodec: liveCodecRun, tall: tallRun, locked: lockedRun, abseek: abSeek, soak: soak, qr: qrOnly, diag: diagRun, ab: ab, seek: seekRun, author: authorOnly, grid: gridRun, cold: coldRun, probe: probeRun, me: meRun, mix: mixRun, like: likeRun};
+    /* --away（2027-01-01）：还没出画面就切到别的应用，回来不许跳过（g8ekhyex、5tfzmz2r）。离开、回来在电脑上做（tizen run 开别的应用再开回来），
+     * 屏幕外的这一半只看：还是那一条、放起来了。两轮：一轮开头扣到回来才取（看门狗），离开 65 秒以上；一轮一藏起来就取，请求在途时被停住，
+     * 离开 125 秒以上（超过一个请求的上限）。 */
+    function awayRun() {
+        var go = null, held = null;
+        Log.report("SELFTEST", "开始 --away");
+        function hold() { Mse.stHold(new Promise(function (r) { go = r; })); }
+        function release() { Mse.stHold(null); if (go) { go(); go = null; } }
+        /* 往下刷到一条还没取过的：预热好的那几条照常放 */
+        function toHeld(n) {
+            key(KEY.DOWN);
+            return waitShown(st().id, 1).then(function () { return wait(3500); }).then(function () {
+                if (!st().shown) { return st().id; }
+                if (n <= 0) { throw new Error("刷了 8 条都是预热好的"); }
+                return toHeld(n - 1);
+            });
+        }
+        function trip(name, secs, early) {
+            var a0 = 0, hid = 0;
+            hold();
+            return toHeld(8).then(function (id) {
+                held = id;
+                a0 = Mse.away();
+                Log.report("SELFTEST", "等着离开：" + name + "，" + secs + " 秒以上");
+                return new Promise(function (ok, no) {
+                    var give = setTimeout(function () { no(new Error("10 分钟没离开又回来")); }, 600000);
+                    function on() {
+                        if (document.hidden) { hid = Date.now(); if (early) { release(); } return; }
+                        if (!hid) { return; }
+                        document.removeEventListener("visibilitychange", on);
+                        clearTimeout(give);
+                        ok();
+                    }
+                    document.addEventListener("visibilitychange", on);
+                });
+            }).then(function () { return wait(2500); }).then(function () {
+                check(name + "：离开了 " + secs + " 秒以上", Mse.away() - a0 > secs * 1000, "记着 " + Math.round((Mse.away() - a0) / 1000) + " 秒");
+                check(name + "：回来还是那一条，没跳过", st().id === held, st().id === held ? "" : "换成了 " + st().id);
+                release();
+                return waitShown("", 30000);
+            }).then(function (ms) {
+                check(name + "：接着放起来了", ms >= 0 && st().id === held, ms + "ms");
+                var t0 = st().t;
+                return wait(3000).then(function () { check(name + "：画面在走", st().id === held && st().t > t0 + 1, t0.toFixed(1) + " → " + st().t.toFixed(1)); });
+            });
+        }
+        waitShown("", 40000).then(function () { return wait(4000); })
+            .then(function () { return trip("回来才取开头", 65, false); })
+            .then(function () { return trip("请求在途时离开", 125, true); })
+            .then(function () { Log.report("SELFTEST", fails ? "结束，" + fails + "/" + steps + " 步失败" : "结束，全部通过（" + steps + " 步）"); },
+                  function (e) { release(); Log.report("SELFTEST", "中止：" + (e && e.message)); });
+    }
+
+    var MODES = {away: awayRun, mem: memRun, stuck: stuckRun, lateuid: lateRun, globalthis: gtRun, uifid: uifidRun,wakeupdate: wakeRun, livecodec: liveCodecRun, tall: tallRun, locked: lockedRun, abseek: abSeek, soak: soak, qr: qrOnly, diag: diagRun, ab: ab, seek: seekRun, author: authorOnly, grid: gridRun, cold: coldRun, probe: probeRun, me: meRun, mix: mixRun, like: likeRun};
     if (SELFTEST === "mse" || SELFTEST === "splice" || SELFTEST === "livemse") { return; }   // js/msespike.js 自己跑
     window.addEventListener("load", function () { setTimeout(MODES[SELFTEST] || run, 500); });
 })();

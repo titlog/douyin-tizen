@@ -63,7 +63,7 @@ function television(probe) {
   }
   /* mpegts 的播放器：拆掉以后内部的控制器、发射器都是 null（和真的一样），之后再碰就抛 TypeError */
   class FakeMpegts {
-    constructor(ds) { this.url = ds.url; this.h = {}; this.destroyed = false; this._loading_controller = { notifyBufferedPositionChanged() {} }; this._emitter = { emit() {} }; players.push(this); }
+    constructor(ds) { this._player_engine = { _seeking_handler: { _seek_request_record_clocktime: null } }; this.url = ds.url; this.h = {}; this.destroyed = false; this._loading_controller = { notifyBufferedPositionChanged() {} }; this._emitter = { emit() {} }; players.push(this); }
     on(ev, fn) { this.h[ev] = fn; }
     attachMediaElement() {} load() {} play() { return Promise.resolve(); } pause() {} unload() {} detachMediaElement() {}
     destroy() { this.destroyed = true; this._loading_controller = null; this._emitter = null; }
@@ -94,7 +94,7 @@ function television(probe) {
       return true;
     } },
     URL: { createObjectURL: () => "blob:x", revokeObjectURL() {} },
-    Mse: { init() {}, on() {}, usable: () => false, detach() {}, whyBad: () => "", dimsOf: () => null },
+    Mse: { init() {}, on() {}, usable: () => false, detach() {}, whyBad: () => "", dimsOf: () => null, away: () => 0 },
     MpegtsLib: { get: () => ({ createPlayer: (ds) => new FakeMpegts(ds), Events: { ERROR: "error", STATISTICS_INFO: "statistics_info", MEDIA_INFO: "media_info" } }) },
   };
   vm.createContext(sandbox);
@@ -220,6 +220,21 @@ await t("原画是 H.264 的直播间（问询答否）：高过 1088 的 H.264 
   const rs = await rooms(tv);
   tv.Player.play(rs[2], "直播", 0);
   assert.ok(/_sd5\.flv/.test(tv.last().url), tv.last().url);
+});
+
+await t("直播正好放完、播放头落在没缓冲的地方：拆之前取消 mpegts 排着的检查；它用的名字还在 vendor 里", async () => {
+  const tv = television({});
+  const [r, r2] = await rooms(tv);
+  tv.Player.play(r, "直播", 0);
+  picture(tv, 1080, 1920);
+  const seeking = tv.last()._player_engine._seeking_handler;
+  seeking._seek_request_record_clocktime = 123;
+  tv.Player.on("ended", () => tv.Player.play(r2, "播完", 0));
+  tv.el.fire("ended");
+  assert.equal(tv.players.length, 2, "换到了下一个直播间");
+  assert.equal(seeking._seek_request_record_clocktime, null);
+  const lib = read("../app/js/vendor/mpegts.js");
+  for (const name of ["_player_engine", "_seeking_handler", "if(null!=this._seek_request_record_clocktime)"]) { assert.ok(lib.includes(name), "mpegts.js 里没有 " + name + " 了：换了版本？player.js 的 stopFlv 要跟着改"); }
 });
 
 if (failures) { console.log(`\n✗ ${failures} 项失败`); process.exit(1); }

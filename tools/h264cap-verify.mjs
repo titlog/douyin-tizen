@@ -53,7 +53,7 @@ function television({ cap = false, dims = { vw: 2538, vh: 1080, vcodec: "avc1.64
     MediaSource: { isTypeSupported: () => true },
     URL: { createObjectURL: () => "blob:x", revokeObjectURL() {} },
     Mse: {
-      SLOT: 20000, init() {}, on() {}, usable: () => true, whyBad: () => "", fetched: () => 5.9e6, pending: () => "", status: () => "槽里有",
+      SLOT: 20000, init() {}, on() {}, away: () => 0, usable: () => true, whyBad: () => "", fetched: () => 5.9e6, pending: () => "", status: () => "槽里有",
       detach() { detached++; }, frameOf: () => ({ canvas: null }),
       dimsOf: () => dimsNow,
       aheadEnd: () => el.currentTime + ahead,

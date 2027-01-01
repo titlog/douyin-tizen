@@ -51,6 +51,7 @@ var Mse = (function () {
     var lastSeek = "";                    // 最近一次跳转离前一个关键帧多远，自测 --seek 读
     var ops = [], lastT = -1, stallFrom = 0, stallTold = false, showAt = 0;   // 停顿诊断：最近 3 秒的队列操作
     var handlers = {};
+    var stHeld = null;                    // 自测 --away：取开头之前先等它
 
     /* 第一帧（2026-10-22）。切换时盖着的封面是 origin_cover，不一定是第一帧，撤封面那一下
      * 画面会跳。预热时把这条的第一个关键帧留下来，备好之后用 WebCodecs **软件**解出来、缩到画面大小画进一张 canvas，切过去时当封面 ——
@@ -110,6 +111,23 @@ var Mse = (function () {
         }
         return 0;
     }
+
+    // ---------- 离开了多久 ----------
+
+    /* 页面离开过多久（毫秒，累计）。切到别的应用时电视把这一页整个停住：计时器不跳、请求不走，回来时墙上的钟却已经过去几分钟。拿
+     * Date.now() 相减当「等了多久」的地方都要减掉它（2026-12-31 g8ekhyex：第一条还没出画面就离开 60 秒，回来时开头早就转好了，却被判成
+     * 「60 秒还没出画面」跳过；5tfzmz2r 离开 160 秒也一样）。回来时谁先跑不一定 —— 5tfzmz2r 是看门狗先跑，visibilitychange 晚一秒 ——
+     * 所以不只听那个事件：每次问都先结一次账，没藏起来、两次之间却隔了 3 秒以上的，也是停住了。 */
+    var awaySum = 0, awayAt = Date.now(), awayHid = false;
+    function away() {
+        var now = Date.now(), gap = now - awayAt;
+        if (awayHid) { awaySum += Math.max(0, gap); } else if (gap > 3000) { awaySum += gap - 1000; }
+        awayAt = now;
+        awayHid = !!document.hidden;
+        return awaySum;
+    }
+    document.addEventListener("visibilitychange", away);
+    setInterval(away, 1000);
 
     // ---------- 网络 ----------
 
@@ -188,6 +206,25 @@ var Mse = (function () {
             arm();
             x.send();
         });
+    }
+    /* 取开头（prepare 的两段）。请求在途时页面离开过，回来时它多半断了（「120 秒没回完」「连接失败」）—— 那不是这一条放不了，重新取；
+     * 刚回来时网络可能还没通，隔一会儿再试，最多三次。没离开过的失败、HTTP 状态不对的，照旧交出去。 */
+    var CUT_RE = /连接失败|连接超时|没回完|没收到新字节/;
+    function getHead(e, url, from, to) {
+        var a0 = away(), n = 0;
+        function go() {
+            return get(e, url, from, to).catch(function (err) {
+                var gone = away() - a0;
+                if (err.aborted || e.dead || gone < 1000 || n >= 3 || !CUT_RE.test(err.message)) { throw err; }
+                n++;
+                R("取开头时页面离开了 " + Math.round(gone / 1000) + " 秒，请求断了（" + err.message + "），第 " + n + " 次重新取 | " + Diag.priv(e.item.desc.slice(0, 12)));
+                return new Promise(function (r) { setTimeout(r, n === 1 ? 300 : 2000); }).then(function () {
+                    if (e.dead) { throw new Error("等的时候被挤出了槽"); }
+                    return go();
+                });
+            });
+        }
+        return go();
     }
     function abort(e) { if (e.xhr) { try { e.xhr.abort(); } catch (x) {} e.xhr = null; } }
     /* HTTP 失败那行带上是谁回的（2026-11-25：一台新装的 Tizen 8 每条视频一秒内 HTTP 503 / 404，日志说不出是跳转接口自己回的还是 CDN）。
@@ -545,7 +582,9 @@ var Mse = (function () {
                               segFrom: {}, gop: {video: [], audio: []}, gopAt: -1, replay: {video: null, audio: null}, replays: 0, replayBytes: 0, nudges: 0, ext: false};
         var head = now ? HEAD_NOW : HEAD;
         e.ready = open().then(function () {
-            return get(e, e.src, 0, FIRST - 1);
+            return stHeld || null;
+        }).then(function () {
+            return getHead(e, e.src, 0, FIRST - 1);
         }).then(function (r) {
             e.firstGet = e.lastGet;
             e.url = r.url;
@@ -564,7 +603,7 @@ var Mse = (function () {
                 e.remuxMs = Date.now() - t1;
                 var want = Math.min(e.size, m.end + head);
                 if (want <= e.next) { return; }
-                return get(e, e.url, e.next, want - 1).then(function (r2) {
+                return getHead(e, e.url, e.next, want - 1).then(function (r2) {
                     if (e.dead) { return; }
                     return whenQuiet(e).then(function () {
                         if (e.dead) { return; }
@@ -658,7 +697,7 @@ var Mse = (function () {
         if (r && r.end - el.currentTime > AHEAD) { return; }
         if (q.video.length > 30) { return; }
         var from = e.next, to = Math.min(e.size, from + CHUNK) - 1, g = e.gen;
-        var t0 = Date.now();
+        var t0 = Date.now(), a0 = away();
         get(e, e.url, from, to).then(function (res) {
             if (g !== e.gen || e.dead) { return; }
             e.netFails = 0;
@@ -667,6 +706,13 @@ var Mse = (function () {
             pumpNet();
         }, function (err) {
             if (g !== e.gen || e.dead || err.aborted) { return; }
+            /* 请求在途时页面离开过：断了是因为停住了，不算进「连续三次就放弃」（见 away）。 */
+            var gone = away() - a0;
+            if (gone >= 1000) {
+                R("续取断了（" + err.message + "）：页面离开了 " + Math.round(gone / 1000) + " 秒，不算，接着取 | " + Diag.priv(e.item.desc.slice(0, 12)));
+                e.retryAt = Date.now() + 1500;
+                return;
+            }
             e.netFails = (e.netFails || 0) + 1;
             R("续取失败（" + err.message + "）第 " + e.netFails + " 次 | " + Diag.priv(e.item.desc.slice(0, 12)));
             /* 连续三次就放弃这一条（交给 app 跳下一条），直到下一次 resync（跳转、切回来）才再试 ——
@@ -772,12 +818,14 @@ var Mse = (function () {
           (order.map(function (w) { return w + (seen[w] > 1 ? "×" + seen[w] : ""); }).join("，") || "无"));
     }
 
+    var goneSeen = 0;
     setInterval(function () {
         var e = cur;
         if (!e || e.dead || !sb) { return; }
         pumpNet();
         var t = el.currentTime;
-        var now = Date.now();
+        var now = Date.now(), gone = away();
+        if (gone !== goneSeen) { if (stallFrom) { stallFrom = Math.min(now, stallFrom + gone - goneSeen); } goneSeen = gone; }     // 离开的时间不算卡
         if (!el.paused && t === lastT) {
             if (!stallFrom) { stallFrom = now - 250; stallTold = false; }
             if (!stallTold && now - stallFrom >= 500) {
@@ -821,6 +869,10 @@ var Mse = (function () {
         /* 这一条的流多大、什么编码（moov 解析过才有）：{w, h, codec}，没有回 null。 */
         dimsOf: function (item) { var e = items[item.id]; return e && e.vh ? {w: e.vw, h: e.vh, codec: e.vcodec || ""} : null; },
         attached: function () { return !!ms; },
+        /* 页面离开过多久，累计毫秒（看门狗减掉它）。 */
+        away: away,
+        /* 自测 --away：开头先扣着不取，装成「还没出画面就离开」；给 null 就放行（调的人自己把 promise 兑现）。 */
+        stHold: function (p) { stHeld = p; },
         /* 自测 --stuck：这一条第二个关键帧在几秒、开头取到它没有、重接过几次；本次会话重放盖住播放头几次。 */
         headInfo: function (item) {
             var e = items[item.id], k = e && key2Of(e);

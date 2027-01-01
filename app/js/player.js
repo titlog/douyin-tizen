@@ -66,6 +66,7 @@ var Player = (function () {
     /* H.264 高度上限（feed.js 的 h264Cap）：这一条出画面时的播放头，走过 2 秒才算放成（-1 = 已经算过 / 还没出画面）。
      * 不拿「到画面」当放成：10-27 那台 Tizen 6.5 上，竖屏片先报了到画面（播放头挪了一点），紧接着才解码失败。 */
     var playedFrom = -1, shownAt = 0;
+    var awayFrom = 0, awaySeen = 0;      // 页面离开过多久（Mse.away，累计）：切过来那一刻的、看门狗上一跳的
     var stFailTall = false;    // 自测 --tall：参考机解得了高的，假装解不了
     /* 上一次离开直播：{at, secs}。点播出错的那几行带上「几秒前离开直播、在那个直播间待了多久」（2026-11-20 一台电视看了 42 分钟直播，
      * 回来点播一条都解不了，再进直播又好了 —— 一个样本，先让下一份日志分得开）。 */
@@ -133,6 +134,10 @@ var Player = (function () {
         if (!flvP) { return; }
         var p = flvP;
         flvP = null;
+        /* 播放头落在没缓冲的地方时，mpegts 排一个 50ms 一次的检查，destroy() 不取消它：直播正好放完、我们在 ended 里当场拆，0.1 秒后它去读
+         * 已经是 null 的元素（2026-12-31 dy9n59gt：「Cannot read properties of null (reading 'currentTime')」，观众看不见，却当出事传了一份）。
+         * 这一项是 null 它就什么都不做。名字变没变，live-verify.mjs 对着 vendor 里的源码查。 */
+        try { p._player_engine._seeking_handler._seek_request_record_clocktime = null; } catch (e) {}
         try { p.pause(); } catch (e) {}
         try { p.unload(); } catch (e) {}
         try { p.detachMediaElement(); } catch (e) {}
@@ -344,9 +349,9 @@ var Player = (function () {
         var detail = engine === "mse" ? "MSE 槽" + mseE.slot + "，seek 发出 " + marks.ready + " seeked " + (marks.seeked || "?") :
                      "元数据 " + (marks.loadedmetadata || "?") + " 首帧数据 " + (marks.loadeddata || "?") + " 可播 " + (marks.canplay || "?");
         var dims = engine === "mse" ? mseE.vw + "x" + mseE.vh : el.videoWidth + "x" + el.videoHeight;
-        var ratio = Feed.ratioOf(item);
+        var ratio = Feed.ratioOf(item), gone = Mse.away() - awayFrom;
         /* 直播带上这一档的编码、尺寸、帧率和 mpegts 解出来的编码串：分得开「H.265 根本不行」和「高过 1088 的不行」（2026-11-25） */
-        Log.report("到画面", (Date.now() - switchAt) + "ms（" + detail + "）" + (playNote ? playNote + " " : "") + (ratio && ratio !== "1080p" ? "档=" + ratio + " " : "") + "预热=" + usedWarm +
+        Log.report("到画面", (Date.now() - switchAt) + "ms（" + (gone >= 1000 ? "其中离开了 " + Math.round(gone / 1000) + " 秒；" : "") + detail + "）" + (playNote ? playNote + " " : "") + (ratio && ratio !== "1080p" ? "档=" + ratio + " " : "") + "预热=" + usedWarm +
                    (fellBack ? "（最终地址失败，退回跳转接口）" : "") + " " + dims + (engine === "flv" ? liveNote() : "") + " | " + Diag.priv(item.author || "") + " " + Diag.priv(item.desc.slice(0, 16)));
         if (engine === "flv" && liveS && (stLive === "none" || (stLive === "nohevc" && liveS.codec === "h265"))) {
             var gf = gen;
@@ -557,6 +562,7 @@ var Player = (function () {
         playNote = note || "";
         item = it;
         switchAt = Date.now();
+        awayFrom = awaySeen = Mse.away();
         marks = {};
         told = false;
         playedFrom = -1;
@@ -612,6 +618,9 @@ var Player = (function () {
      * 字节也停了 STALL_MS 才算卡。解码器卡死（字节都在、前方缓冲几十秒、readyState=1）照旧 12 秒判掉：那时不在等数据。
      * 另设上限：切过来 FIRST_CAP 还没出画面就放弃，别让一条永远转圈。 */
     setInterval(function () {
+        /* 离开的时间不算等（见 mse.js 的 away）：往后挪，回来之后从头给它那几秒 */
+        var gone = Mse.away();
+        if (gone !== awaySeen) { if (stuckSince) { stuckSince = Math.min(Date.now(), stuckSince + gone - awaySeen); } awaySeen = gone; }
         if (!item || paused) { stuckSince = 0; return; }
         if (engine === "flv" && flvFailed === gen) { return; }       // 这个直播间已经报过错了（failFlv），别再报一次
         if (errGen === gen) { stuckSince = 0; return; }              // 这一条已经报过放不了（fail），等 app 换下一条
@@ -620,7 +629,7 @@ var Player = (function () {
         var bytes = !waiting ? -1 : engine === "flv" ? flvTicks : engine === "mse" || useMse(item) ? Mse.fetched(item) : srcProgress;
         if (waiting && bytes !== lastBytes) { lastBytes = bytes; stuckSince = Date.now(); }
         if (!stuckSince) { stuckSince = Date.now(); return; }
-        var capped = !told && Date.now() - switchAt > FIRST_CAP;
+        var capped = !told && Date.now() - switchAt - (gone - awayFrom) > FIRST_CAP;
         if (Date.now() - stuckSince > STALL_MS || capped) {
             stuckSince = 0;
             if (!capped && !waiting && wideStuck(item)) { return; }

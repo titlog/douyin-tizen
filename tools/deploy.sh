@@ -15,6 +15,7 @@ for a in "$@"; do
     --soak) SELFTEST='"soak"' ;;
     --qr) SELFTEST='"qr"' ;;
     --mem) SELFTEST='"mem"' ;;      # 扫码页占多少内存、先拆掉视频管线省多少、回到视频要多久（7 步，约 2 分钟）
+    --away) SELFTEST='"away"' ;;    # 还没出画面就切到别的应用，回来不许跳过（8 步）；日志说「等着离开」时在电脑上 tizen run 开别的应用、等够再开回来（约 4 分钟）
     --uifid) SELFTEST='"uifid"' ;;    # 装成 Tizen 5.5（签名 SDK 看不见 UIFID_TEMP）：作品列表被拦成 Uifid Not Found → 学到自己带、签名前带上 uifid 放行（2 步，20 秒）
     --globalthis) SELFTEST='"globalthis"' ;;  # 框里删掉 globalThis（Tizen 5.5 没有它）：不补 → Uifid Not Found / 自己带 uifid → Signature Not Found；补上 → 放行、SDK 自己加签名（3 步，约 40 秒）
     --lateuid) SELFTEST='"lateuid"' ;;  # 签名 SDK 把 uid 接在签名后面：不去掉 → Sign Invalid；去掉 → 放行（3 步，约 30 秒）
@@ -74,6 +75,7 @@ if [ "$APP" = "$ROOT/app" ]; then node "$ROOT/tools/bridge-verify.mjs" >/dev/nul
 # 直播挑档（2026-11-25）：问询说解不了高的 H.265 时挑哪一档、解码失败降档、mpegts 自己回调里出错不当场拆。
 if [ "$APP" = "$ROOT/app" ]; then node "$ROOT/tools/live-verify.mjs" >/dev/null 2>&1 || { node "$ROOT/tools/live-verify.mjs" | grep '✗' -A3; echo "  refuse to deploy"; exit 1; }; fi
 # H.264 上限管到横屏的宽（2026-12-13）：有上限时横屏挑宽不过 1920 的档、宽片卡在第一帧学到上限、矮一档重放。
+if [ "$APP" = "$ROOT/app" ]; then node "$ROOT/tools/away-verify.mjs" >/dev/null 2>&1 || { node "$ROOT/tools/away-verify.mjs" | grep '✗' -A3; echo "  refuse to deploy"; exit 1; }; fi
 if [ "$APP" = "$ROOT/app" ]; then node "$ROOT/tools/h264cap-verify.mjs" >/dev/null 2>&1 || { node "$ROOT/tools/h264cap-verify.mjs" | grep '✗' -A3; echo "  refuse to deploy"; exit 1; }; fi
 # 扫码登录扫了码之后那一段（2026-12-27，douyin-tizen#2）：卡住了先问登录态、各传一次日志，出码之后落到错误页不当断网。
 if [ "$APP" = "$ROOT/app" ]; then node "$ROOT/tools/login-verify.mjs" >/dev/null 2>&1 || { node "$ROOT/tools/login-verify.mjs" | grep '✗' -A3; echo "  refuse to deploy"; exit 1; }; fi
